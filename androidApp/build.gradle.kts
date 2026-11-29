@@ -35,6 +35,7 @@ android {
         targetSdk = (findProperty("android.targetSdk") as String).toInt()
         versionCode = appVersionCode
         versionName = appVersionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // CI supplies the canonical URL from its repository context. Local builds
         // derive it from origin, so forks and repository renames need no code edits.
@@ -125,4 +126,11 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("com.squareup.okhttp3:mockwebserver:5.4.0")
     testImplementation("org.json:json:20260522")
+
+    // Instrumented end-to-end tests. ActivityScenario and AndroidJUnitRunner are
+    // the only additions; UI interaction goes through platform UiAutomation
+    // accessibility nodes rather than Espresso/Compose test artifacts.
+    androidTestImplementation("androidx.test:core:1.7.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("junit:junit:4.13.2")
 }
