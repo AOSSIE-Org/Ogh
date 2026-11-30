@@ -87,8 +87,6 @@ class ScreenCaptureService : Service() {
     private lateinit var multiStream: MultiStream
     private val binder = LocalBinder()
     private var destinationCount = 1
-    private var connectedDestinations = BooleanArray(destinationCount)
-    private var terminalDestinations = BooleanArray(destinationCount)
     private var notificationManager: NotificationManager? = null
     private var mediaProjection: MediaProjection? = null
     private val projectionCallbackHandler = Handler(Looper.getMainLooper())
@@ -100,19 +98,21 @@ class ScreenCaptureService : Service() {
     private lateinit var physicalOrientationTracker: PhysicalOrientationTracker
 
     /** External callback to forward connection events to the UI layer. */
+    @Volatile
     var connectionCallback: ConnectChecker? = null
 
-    /** Routes each output's connection state to the session that started that pipeline. */
-    private val statusRouter = DestinationStatusRouter()
-
     /**
-     * Receives each RTMP output index's connection state (indexes follow
-     * [startStreams]) for the current pipeline only; reports from earlier
-     * pipelines are dropped.
+     * Per-output RTMP state for the current pipeline; stale pipelines' callbacks are
+     * ignored. When every output of a pipeline has ended, the session that owns that
+     * pipeline is released on the main thread (never inside the RTMP callback).
      */
-    fun bindDestinationStatusListener(listener: (index: Int, status: DestinationConnectionStatus) -> Unit) {
-        statusRouter.bind(listener)
-    }
+    private val outputs = OutputSessionTracker(
+        session = { connectionCallback },
+        onAllOutputsEnded = { pipeline ->
+            projectionCallbackHandler.post { finishSessionIfCurrent(pipeline) }
+        },
+        log = { message, isError -> if (isError) Log.e(TAG, message) else Log.i(TAG, message) },
+    )
 
     private var videoConfig = VideoConfig()
     private var audioConfig = AudioConfig()
@@ -190,7 +190,7 @@ class ScreenCaptureService : Service() {
         preparedPreview = null
         sessionPrepared = false
         connectionCallback = null
-        statusRouter.clear()
+        outputs.retire()
     }
 
     // --- Public API for ViewModel/Activity ---
@@ -199,7 +199,9 @@ class ScreenCaptureService : Service() {
     @Synchronized
     fun configureDestinations(count: Int) {
         require(count > 0) { "At least one destination is required" }
-        if (count == destinationCount) return
+        // A pipeline whose outputs have all ended belongs to the session that just
+        // failed; its release is tied to that pipeline, so a new session gets a new one.
+        if (outputs.canReuseCurrent(count)) return
 
         clearPreview()
         stopStream()
@@ -615,9 +617,12 @@ class ScreenCaptureService : Service() {
     fun stopStream() {
         if (::multiStream.isInitialized && multiStream.isStreaming) {
             Log.i(TAG, "Stopping stream")
-            repeat(destinationCount) { index ->
-                multiStream.stopStream(MultiType.RTMP, index)
-            }
+            stopAllOutputs(
+                outputCount = destinationCount,
+                stopOutput = { index -> multiStream.stopStream(MultiType.RTMP, index) },
+                isSessionStreaming = { multiStream.isStreaming },
+                stopSession = { multiStream.stopStream() },
+            )
         }
         videoPaused = false
     }
@@ -805,6 +810,17 @@ class ScreenCaptureService : Service() {
         stopSelf()
     }
 
+    /**
+     * Releases capture, audio, projection, and foreground state after every output of
+     * [pipeline] ended on its own. Tied to that pipeline rather than to the encoder's
+     * streaming flag: if Stop, MediaProjection revocation, or a new session already
+     * replaced the pipeline, the session that owned it is gone and nothing is done.
+     */
+    @Synchronized
+    private fun finishSessionIfCurrent(pipeline: OutputSessionTracker.Pipeline) {
+        if (outputs.isCurrent(pipeline)) finishSession()
+    }
+
     /** Whether the stream is currently publishing. */
     @Synchronized
     fun isStreaming(): Boolean = multiStream.isStreaming
@@ -817,12 +833,9 @@ class ScreenCaptureService : Service() {
 
     private fun initializeStream(count: Int) {
         preparedPreview = null
-        connectedDestinations = BooleanArray(count)
-        terminalDestinations = BooleanArray(count)
-        val pipeline = statusRouter.newPipeline()
         multiStream = MultiStream(
             baseContext,
-            Array(count) { index -> DestinationConnectChecker(index, pipeline) },
+            outputs.startGeneration(count),
             null,
             null,
             null,
@@ -932,66 +945,5 @@ class ScreenCaptureService : Service() {
 
     private fun updateNotification(text: String) {
         notificationManager?.notify(NOTIFICATION_ID, buildNotification(text))
-    }
-
-    private inner class DestinationConnectChecker(
-        private val index: Int,
-        private val pipeline: DestinationStatusRouter.Pipeline,
-    ) : ConnectChecker {
-        override fun onConnectionStarted(url: String) {
-            terminalDestinations[index] = false
-            Log.i(TAG, "Destination ${index + 1} connecting")
-            statusRouter.report(pipeline, index, DestinationConnectionStatus.CONNECTING)
-            if (connectedDestinations.none { it }) connectionCallback?.onConnectionStarted("")
-        }
-
-        override fun onConnectionSuccess() {
-            val wasAnyConnected = connectedDestinations.any { it }
-            connectedDestinations[index] = true
-            terminalDestinations[index] = false
-            Log.i(TAG, "Destination ${index + 1} connected")
-            statusRouter.report(pipeline, index, DestinationConnectionStatus.LIVE)
-            if (!wasAnyConnected) connectionCallback?.onConnectionSuccess()
-        }
-
-        override fun onConnectionFailed(reason: String) {
-            connectedDestinations[index] = false
-            terminalDestinations[index] = true
-            // RootEncoder errors may contain a complete RTMP URL and stream key.
-            Log.e(TAG, "Destination ${index + 1} failed")
-            statusRouter.report(pipeline, index, DestinationConnectionStatus.FAILED)
-            if (connectedDestinations.none { it } && terminalDestinations.all { it }) {
-                connectionCallback?.onConnectionFailed("All destinations failed to connect")
-            }
-        }
-
-        override fun onNewBitrate(bitrate: Long) {
-            connectionCallback?.onNewBitrate(bitrate)
-        }
-
-        override fun onDisconnect() {
-            connectedDestinations[index] = false
-            terminalDestinations[index] = true
-            Log.i(TAG, "Destination ${index + 1} disconnected")
-            statusRouter.report(pipeline, index, DestinationConnectionStatus.DISCONNECTED)
-            if (connectedDestinations.none { it } && terminalDestinations.all { it }) {
-                connectionCallback?.onDisconnect()
-            }
-        }
-
-        override fun onAuthError() {
-            connectedDestinations[index] = false
-            terminalDestinations[index] = true
-            Log.e(TAG, "Destination ${index + 1} authentication failed")
-            statusRouter.report(pipeline, index, DestinationConnectionStatus.FAILED)
-            if (connectedDestinations.none { it } && terminalDestinations.all { it }) {
-                connectionCallback?.onAuthError()
-            }
-        }
-
-        override fun onAuthSuccess() {
-            Log.i(TAG, "Destination ${index + 1} authentication succeeded")
-            connectionCallback?.onAuthSuccess()
-        }
     }
 }
