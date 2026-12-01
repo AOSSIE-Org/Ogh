@@ -60,6 +60,10 @@ state, or local IDE configuration.
 - Screen, front camera, and back camera are mutually exclusive full-frame
   sources in the same video pipeline. Hide Video uses one opaque pause-slate
   filter and must not destroy the underlying capture source.
+- The active scene's base source is the captured source; keep the two equal in
+  `StreamViewModel` only. Scene overlays are GL filters owned by the service's
+  `SceneCompositor`, with the pause slate always on top; never clear the whole
+  filter stack to hide or show video.
 - Use established implementations for RTMP, H.264, AAC, OAuth, TLS, and
   cryptography. Do not create local protocol or crypto implementations.
 
@@ -133,8 +137,10 @@ remain functional during visual refactors.
 Preview contains source, pre-live audio, and live controls; Settings owns every
 other configuration surface. Hide the Settings hierarchy while a session is
 preparing, streaming, or paused. Accounts, destinations, metadata, encoder,
-audio, and pause-image values remain immutable. Live full-frame source changes
-and permission-gated live audio updates are the only exceptions and must use the serialized service/ViewModel path.
+audio, pause-image, scene, and layer values remain immutable. Live full-frame
+source changes (including selecting a scene) and permission-gated live audio
+updates are the only exceptions and must use the serialized service/ViewModel
+path.
 
 ## Testing and completion
 

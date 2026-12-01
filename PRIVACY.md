@@ -37,11 +37,15 @@ credentials are stored only on the user's device. Sensitive values are
 encrypted with AES-256-GCM using a non-exportable key in Android Keystore. Ogh
 does not place tokens or stream keys in diagnostics or application logs.
 
-Video, audio, and stream-metadata preferences are stored in private Android
-DataStore files. If the user chooses a custom pause image, Ogh stores a
-persistent read-only document URI so it can display that image during a stream.
-The image remains with the user's document provider; Ogh does not copy or upload
-it. Choosing the default logo releases Ogh's retained URI permission.
+Video, audio, stream-metadata, and scene preferences, including scene names
+and the text of text layers, are stored in private Android DataStore files. If
+the user chooses a custom pause image or adds an image layer to a scene, Ogh
+stores a persistent read-only document URI so it can display that image during
+a stream. The image remains with the user's document provider; Ogh does not
+copy or upload it, and it reaches viewers only as part of the encoded video
+sent to the user's destinations. Ogh releases a retained URI permission once
+neither the pause image nor any scene layer uses that image. Ogh does not log
+scene names, layer text, or image locations.
 
 Ogh excludes its application data from Android cloud backup and device
 transfer.

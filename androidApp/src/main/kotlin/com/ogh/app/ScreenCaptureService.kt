@@ -36,6 +36,7 @@ import com.pedro.library.multiple.MultiStream
 import com.pedro.library.multiple.MultiType
 import com.ogh.shared.domain.AudioConfig
 import com.ogh.shared.domain.AudioSettings
+import com.ogh.shared.domain.SceneOverlay
 import com.ogh.shared.domain.VideoConfig
 import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
@@ -112,6 +113,28 @@ class ScreenCaptureService : Service() {
         },
         log = { message, isError -> if (isError) Log.e(TAG, message) else Log.i(TAG, message) },
     )
+
+    /** Draws the active scene's overlays and the pause slate on the current pipeline. */
+    private val compositor by lazy {
+        SceneCompositor(
+            GlOverlayFilters(
+                context = applicationContext,
+                glInterface = { multiStream.getGlInterface() },
+                canvasSize = ::overlayCanvasSize,
+            ),
+        )
+    }
+
+    /** The active scene's overlays, drawn whenever the pipeline's GL is running. */
+    private var sceneOverlays: List<SceneOverlay> = emptyList()
+
+    /**
+     * Receives the IDs of overlays that are drawn-but-unloadable each time the
+     * overlays are drawn, and an empty set while nothing is drawn. Called under
+     * the service lock; it must not call back into the service.
+     */
+    @Volatile
+    var overlayAvailabilityListener: ((Set<String>) -> Unit)? = null
 
     private var videoConfig = VideoConfig()
     private var audioConfig = AudioConfig()
@@ -287,7 +310,7 @@ class ScreenCaptureService : Service() {
             multiStream.stopPreview()
         }
         if (!multiStream.isOnPreview) {
-            multiStream.startPreview(surface, width, height)
+            startingGl { multiStream.startPreview(surface, width, height) }
         } else {
             multiStream.getGlInterface().setPreviewResolution(width, height)
         }
@@ -554,7 +577,8 @@ class ScreenCaptureService : Service() {
                 setScale(100f, 100f)
                 setPosition(TranslateTo.CENTER)
             }
-            multiStream.getGlInterface().setFilter(pauseFilter)
+            // Drawn above the overlays and removed on its own, so the scene underneath stays intact.
+            compositor.showSlate(pauseFilter)
             filterApplied = true
             multiStream.requestKeyframe()
             videoPaused = true
@@ -562,7 +586,7 @@ class ScreenCaptureService : Service() {
             true
         }.getOrElse { error ->
             Log.e(TAG, "Failed to display pause image", error)
-            if (filterApplied) multiStream.getGlInterface().clearFilters()
+            if (filterApplied) compositor.hideSlate()
             false
         }
     }
@@ -572,7 +596,7 @@ class ScreenCaptureService : Service() {
     fun resumeVideo(): Boolean {
         if (!multiStream.isStreaming || !videoPaused) return false
         return runCatching {
-            multiStream.getGlInterface().clearFilters()
+            compositor.hideSlate()
             applyCameraOrientation()
             multiStream.requestKeyframe()
             videoPaused = false
@@ -596,10 +620,12 @@ class ScreenCaptureService : Service() {
         }
         val startedIndices = mutableListOf<Int>()
         return runCatching {
-            endpoints.forEachIndexed { index, endpoint ->
-                Log.i(TAG, "Starting RTMP destination ${index + 1}/$destinationCount (key redacted)")
-                multiStream.startStream(MultiType.RTMP, index, endpoint)
-                startedIndices.add(index)
+            startingGl {
+                endpoints.forEachIndexed { index, endpoint ->
+                    Log.i(TAG, "Starting RTMP destination ${index + 1}/$destinationCount (key redacted)")
+                    multiStream.startStream(MultiType.RTMP, index, endpoint)
+                    startedIndices.add(index)
+                }
             }
             true
         }.getOrElse { error ->
@@ -623,7 +649,47 @@ class ScreenCaptureService : Service() {
                 stopSession = { multiStream.stopStream() },
             )
         }
+        // A preview that outlives the stream keeps its GL, so the slate must go with the session.
+        if (videoPaused && isGlActive()) compositor.hideSlate()
         videoPaused = false
+    }
+
+    // --- Scene overlays ---
+
+    /** Sets the active scene's overlays and draws them if the pipeline is running. */
+    @Synchronized
+    fun setSceneOverlays(overlays: List<SceneOverlay>) {
+        sceneOverlays = overlays
+        if (isGlActive()) drawOverlays() else overlayAvailabilityListener?.invoke(emptySet())
+    }
+
+    private fun isGlActive(): Boolean =
+        ::multiStream.isInitialized && (multiStream.isOnPreview || multiStream.isStreaming)
+
+    private fun drawOverlays() {
+        val unavailable = runCatching { compositor.apply(sceneOverlays) }
+            .getOrElse { error ->
+                Log.e(TAG, "Failed to draw scene overlays", error)
+                sceneOverlays.filter(SceneOverlay::visible).map(SceneOverlay::id).toSet()
+            }
+        if (unavailable.isNotEmpty()) {
+            Log.w(TAG, "Some scene overlays are unavailable: ${describeOverlays(unavailable, sceneOverlays)}")
+        }
+        overlayAvailabilityListener?.invoke(unavailable)
+    }
+
+    /**
+     * Runs [start], which may start the pipeline's GL. A GL that starts fresh has
+     * no filters (stopping GL releases them all), so the overlays are drawn again.
+     */
+    private inline fun <T> startingGl(start: () -> T): T {
+        val startsFresh = !isGlActive()
+        val result = start()
+        if (startsFresh && isGlActive()) {
+            compositor.reset()
+            drawOverlays()
+        }
+        return result
     }
 
     /** Reconfigures the audio source during an active stream without reconnecting RTMP. */
@@ -756,6 +822,7 @@ class ScreenCaptureService : Service() {
             multiStream.getGlInterface().setAspectRatioMode(
                 if (source.usesCamera) AspectRatioMode.Fill else AspectRatioMode.Adjust,
             )
+            relayoutOverlays()
             startForegroundNotification(
                 usesMediaProjection = mediaProjection != null,
                 usesCamera = source.usesCamera,
@@ -781,6 +848,7 @@ class ScreenCaptureService : Service() {
                 Log.e(TAG, "Failed to restore the previous video source", rollbackError)
             }
             applyCameraOrientation()
+            relayoutOverlays()
             startForegroundNotification(
                 usesMediaProjection = previousProjection != null,
                 usesCamera = previousSource.usesCamera,
@@ -831,6 +899,8 @@ class ScreenCaptureService : Service() {
 
     private fun initializeStream(count: Int) {
         preparedPreview = null
+        // The previous pipeline's filters went with it.
+        if (::multiStream.isInitialized) compositor.reset()
         multiStream = MultiStream(
             baseContext,
             outputs.startGeneration(count),
@@ -893,6 +963,19 @@ class ScreenCaptureService : Service() {
             // Do not derive this from encoder rotation or preview dimensions.
             setStreamIsPortrait(orientation.isPortrait)
         }
+        relayoutOverlays()
+    }
+
+    /** Overlays follow the camera picture's shape, which follows physical orientation. */
+    private fun overlayCanvasSize(): Pair<Int, Int> = overlayCanvas(
+        encodedWidth = videoConfig.width,
+        encodedHeight = videoConfig.height,
+        portraitCameraPicture = selectedVideoSource.usesCamera &&
+            physicalOrientationTracker.current.isPortrait,
+    )
+
+    private fun relayoutOverlays() {
+        if (isGlActive()) compositor.relayout()
     }
 
     private fun encodedVideoDimensions(): Pair<Int, Int> =

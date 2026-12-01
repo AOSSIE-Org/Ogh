@@ -12,6 +12,13 @@ import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.DestinationType
 import com.ogh.shared.domain.LogLevel
+import com.ogh.shared.domain.OverlayContent
+import com.ogh.shared.domain.OverlayPosition
+import com.ogh.shared.domain.SceneOverlay
+import com.ogh.shared.domain.SceneOverlays
+import com.ogh.shared.domain.Scene
+import com.ogh.shared.domain.SceneCollection
+import com.ogh.shared.domain.SceneNames
 import com.ogh.shared.domain.StreamState
 import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.StreamEndpointPlanner
@@ -68,6 +75,14 @@ class StreamViewModel(
 
     private val _streamMetadata = MutableStateFlow(StreamMetadata())
     val streamMetadata: StateFlow<StreamMetadata> = _streamMetadata.asStateFlow()
+
+    /** The user's scenes. The active scene's source always equals [videoSettings]' source. */
+    private val _scenes = MutableStateFlow(SceneCollection.default(_videoSettings.value.source))
+    val scenes: StateFlow<SceneCollection> = _scenes.asStateFlow()
+
+    /** Overlays of the active scene that are drawn but whose content could not be loaded. */
+    private val _unavailableOverlayIds = MutableStateFlow<Set<String>>(emptySet())
+    val unavailableOverlayIds: StateFlow<Set<String>> = _unavailableOverlayIds.asStateFlow()
 
     private val _settingsLoaded = MutableStateFlow(false)
     val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
@@ -167,6 +182,168 @@ class StreamViewModel(
     fun updateVideoSettings(settings: VideoSettings) {
         if (_streamState.value.locksConfiguration) return
         _videoSettings.value = settings
+        // Source controls edit the active scene, so the two never disagree.
+        _scenes.value = _scenes.value.withActiveSource(settings.source)
+        persistSettings()
+    }
+
+    // --- Scenes ---
+
+    /** Adds a scene after validating its name. Returns an error message or null on success. */
+    fun addScene(name: String, source: VideoSource): String? {
+        if (_streamState.value.locksConfiguration) return CONFIGURATION_LOCKED_MESSAGE
+        val current = _scenes.value
+        SceneNames.validate(name, current.scenes)?.let { return it }
+        updateScenes(current.added(Scene(generateSceneId(), name.trim(), source)))
+        log(Subsystems.STREAMER, LogLevel.INFO, "Scene added")
+        return null
+    }
+
+    /** Renames a scene. Returns an error message or null on success. */
+    fun renameScene(id: String, name: String): String? {
+        if (_streamState.value.locksConfiguration) return CONFIGURATION_LOCKED_MESSAGE
+        val current = _scenes.value
+        if (current.find(id) == null) return SCENE_NOT_FOUND_MESSAGE
+        SceneNames.validate(name, current.scenes, editingId = id)?.let { return it }
+        updateScenes(current.renamed(id, name.trim()))
+        return null
+    }
+
+    /** Inserts a copy of a scene directly after it. Returns an error message or null on success. */
+    fun duplicateScene(id: String): String? {
+        if (_streamState.value.locksConfiguration) return CONFIGURATION_LOCKED_MESSAGE
+        val current = _scenes.value
+        if (current.find(id) == null) return SCENE_NOT_FOUND_MESSAGE
+        updateScenes(current.duplicated(id, generateSceneId()))
+        return null
+    }
+
+    /** Moves a scene one position up (negative) or down (positive) in the list. */
+    fun moveScene(id: String, offset: Int) {
+        if (_streamState.value.locksConfiguration) return
+        updateScenes(_scenes.value.moved(id, offset))
+    }
+
+    /** Deletes a scene. The last remaining scene cannot be deleted. */
+    fun deleteScene(id: String): String? {
+        if (_streamState.value.locksConfiguration) return CONFIGURATION_LOCKED_MESSAGE
+        val current = _scenes.value
+        if (current.find(id) == null) return SCENE_NOT_FOUND_MESSAGE
+        if (current.scenes.size == 1) return "Keep at least one scene"
+        updateScenes(current.removed(id))
+        return null
+    }
+
+    /**
+     * Activates a scene whose source is already being captured, or any scene
+     * before a session. While live, a scene with a different source must be
+     * reached through [switchLiveVideoSource] so the pipeline changes first;
+     * this returns false for it and nothing changes.
+     */
+    fun selectScene(id: String): Boolean {
+        val state = _streamState.value
+        if (state == StreamState.PREPARING || _isSourceSwitching.value) return false
+        val scene = _scenes.value.find(id) ?: return false
+        val isLive = state == StreamState.STREAMING || state == StreamState.PAUSED
+        if (isLive && scene.source != _videoSettings.value.source) return false
+        updateScenes(_scenes.value.selected(id))
+        return true
+    }
+
+    // --- Scene overlays ---
+
+    /** Adds an image overlay on top of a scene. Returns an error message or null on success. */
+    fun addImageOverlay(sceneId: String, uri: String, position: OverlayPosition = OverlayPosition.TOP_RIGHT): String? =
+        addOverlay(sceneId, OverlayContent.Image(uri), position)
+
+    /** Adds a text overlay on top of a scene. Returns an error message or null on success. */
+    fun addTextOverlay(
+        sceneId: String,
+        text: String,
+        colorHex: String,
+        position: OverlayPosition = OverlayPosition.BOTTOM_BAR,
+    ): String? {
+        SceneOverlays.validateText(text)?.let { return it }
+        return addOverlay(sceneId, OverlayContent.Text(text.trim(), colorHex), position)
+    }
+
+    /** Changes a text overlay's text and color. Returns an error message or null on success. */
+    fun updateTextOverlay(sceneId: String, overlayId: String, text: String, colorHex: String): String? {
+        SceneOverlays.validateText(text)?.let { return it }
+        return updateOverlay(sceneId, overlayId) { overlay ->
+            if (overlay.content is OverlayContent.Text) {
+                overlay.copy(content = OverlayContent.Text(text.trim(), colorHex))
+            } else {
+                overlay
+            }
+        }
+    }
+
+    fun setOverlayPosition(sceneId: String, overlayId: String, position: OverlayPosition) {
+        updateOverlay(sceneId, overlayId) { it.copy(frame = position.frame) }
+    }
+
+    fun toggleOverlayVisibility(sceneId: String, overlayId: String) {
+        updateOverlay(sceneId, overlayId) { it.copy(visible = !it.visible) }
+    }
+
+    /** Moves an overlay toward the top (positive) or bottom (negative) of the scene. */
+    fun moveOverlay(sceneId: String, overlayId: String, offset: Int) {
+        if (_streamState.value.locksConfiguration) return
+        updateScenes(_scenes.value.overlayMoved(sceneId, overlayId, offset))
+    }
+
+    /** Removes an overlay and returns it, or null when nothing was removed. */
+    fun removeOverlay(sceneId: String, overlayId: String): SceneOverlay? {
+        if (_streamState.value.locksConfiguration) return null
+        val overlay = _scenes.value.find(sceneId)?.overlays?.firstOrNull { it.id == overlayId } ?: return null
+        updateScenes(_scenes.value.overlayRemoved(sceneId, overlayId))
+        return overlay
+    }
+
+    /** Whether any scene still shows the image at [uri], so its read access must be kept. */
+    fun isImageUsedByScenes(uri: String): Boolean = _scenes.value.scenes.any { scene ->
+        scene.overlays.any { (it.content as? OverlayContent.Image)?.uri == uri }
+    }
+
+    /** Records which of the active scene's overlays the pipeline could not draw. */
+    fun updateUnavailableOverlays(ids: Set<String>) {
+        _unavailableOverlayIds.value = ids
+        if (ids.isNotEmpty() && _streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED)) {
+            _statusMessage.value = "Some layers in ${_scenes.value.active.name} can't be shown"
+        }
+    }
+
+    private fun addOverlay(sceneId: String, content: OverlayContent, position: OverlayPosition): String? {
+        if (_streamState.value.locksConfiguration) return CONFIGURATION_LOCKED_MESSAGE
+        val scene = _scenes.value.find(sceneId) ?: return SCENE_NOT_FOUND_MESSAGE
+        if (scene.overlays.size >= SceneOverlays.MAX_PER_SCENE) {
+            return "A scene can have up to ${SceneOverlays.MAX_PER_SCENE} layers"
+        }
+        val overlay = SceneOverlay(id = generateOverlayId(), content = content, frame = position.frame)
+        updateScenes(_scenes.value.overlayAdded(sceneId, overlay))
+        log(Subsystems.STREAMER, LogLevel.INFO, "Scene layer added")
+        return null
+    }
+
+    private fun updateOverlay(
+        sceneId: String,
+        overlayId: String,
+        transform: (SceneOverlay) -> SceneOverlay,
+    ): String? {
+        if (_streamState.value.locksConfiguration) return CONFIGURATION_LOCKED_MESSAGE
+        val overlay = _scenes.value.find(sceneId)?.overlays?.firstOrNull { it.id == overlayId }
+            ?: return "Layer not found"
+        updateScenes(_scenes.value.overlayUpdated(sceneId, transform(overlay)))
+        return null
+    }
+
+    /** Applies [scenes] and keeps the captured source equal to the active scene's source. */
+    private fun updateScenes(scenes: SceneCollection) {
+        _scenes.value = scenes
+        if (_videoSettings.value.source != scenes.active.source) {
+            _videoSettings.value = _videoSettings.value.copy(source = scenes.active.source)
+        }
         persistSettings()
     }
 
@@ -229,6 +406,7 @@ class StreamViewModel(
         _videoSettings.value = settings.videoSettings
         _audioSettings.value = settings.audioSettings
         _streamMetadata.value = settings.streamMetadata
+        _scenes.value = settings.scenes
     }
 
     private fun persistSettings() {
@@ -236,6 +414,7 @@ class StreamViewModel(
             videoSettings = _videoSettings.value,
             audioSettings = _audioSettings.value,
             streamMetadata = _streamMetadata.value,
+            scenes = _scenes.value,
         )
         settingsSnapshot = snapshot
         if (settingsStore != null) settingsSaveRequests.trySend(snapshot)
@@ -368,21 +547,31 @@ class StreamViewModel(
         }
     }
 
-    /** Switches the active full-frame source without reconnecting RTMP outputs. */
+    /**
+     * Switches the active full-frame source without reconnecting RTMP outputs.
+     *
+     * With [sceneId], the switch activates that scene once the pipeline has
+     * changed; without it, the source becomes the active scene's new source.
+     * A failed switch changes neither.
+     */
     fun switchLiveVideoSource(
         source: VideoSource,
         resultCode: Int? = null,
         data: Intent? = null,
+        sceneId: String? = null,
     ) {
         if (_streamState.value !in setOf(StreamState.STREAMING, StreamState.PAUSED)) return
         if (_isSourceSwitching.value || source == _videoSettings.value.source) return
+        val targetScene = sceneId?.let { id ->
+            _scenes.value.find(id)?.takeIf { it.source == source } ?: return
+        }
         val service = ScreenCaptureService.instance ?: run {
             _statusMessage.value = "Streaming service is unavailable"
             return
         }
 
         _isSourceSwitching.value = true
-        _statusMessage.value = "Switching to ${source.displayName}…"
+        _statusMessage.value = "Switching to ${targetScene?.name ?: source.displayName}…"
         viewModelScope.launch {
             try {
                 val switched = withContext(Dispatchers.IO) {
@@ -391,9 +580,12 @@ class StreamViewModel(
                 if (_streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED)) {
                     if (switched) {
                         _videoSettings.value = _videoSettings.value.copy(source = source)
+                        _scenes.value = targetScene
+                            ?.let { _scenes.value.selected(it.id) }
+                            ?: _scenes.value.withActiveSource(source)
                         persistSettings()
                         _statusMessage.value = if (_streamState.value == StreamState.PAUSED) {
-                            "Video hidden — ${source.displayName} selected"
+                            "Video hidden — ${targetScene?.name ?: source.displayName} selected"
                         } else {
                             "Live"
                         }
@@ -510,8 +702,13 @@ class StreamViewModel(
 
     private fun generateId(): String = "dest-${System.currentTimeMillis()}-${idCounter++}"
 
+    private fun generateSceneId(): String = "scene-${System.currentTimeMillis()}-${idCounter++}"
+
+    private fun generateOverlayId(): String = "overlay-${System.currentTimeMillis()}-${idCounter++}"
+
     private companion object {
         const val CONFIGURATION_LOCKED_MESSAGE = "Stop streaming to change setup."
+        const val SCENE_NOT_FOUND_MESSAGE = "Scene not found"
         val LOGGER: Logger = Logger.getLogger(StreamViewModel::class.java.name)
     }
 }

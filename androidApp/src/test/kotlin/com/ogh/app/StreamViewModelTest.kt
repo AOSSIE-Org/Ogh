@@ -5,6 +5,9 @@ import org.aossie.ogh.viewmodel.StreamViewModel
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.LatencyMode
+import com.ogh.shared.domain.OverlayContent
+import com.ogh.shared.domain.OverlayPosition
+import com.ogh.shared.domain.SceneOverlays
 import com.ogh.shared.domain.PrivacyStatus
 import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.StreamingProvider
@@ -257,6 +260,274 @@ class StreamViewModelTest {
 
         assertNull(vm.addDestination("Primary", "rtmps://example.com/live", "key"))
         assertEquals(1, vm.destinationRepository.count())
+    }
+
+    // --- Scenes ---
+
+    @Test
+    fun scenes_startWithOneMainSceneMatchingTheVideoSource() {
+        val vm = StreamViewModel()
+
+        assertEquals(listOf("Main"), vm.scenes.value.scenes.map { it.name })
+        assertEquals(vm.videoSettings.value.source, vm.scenes.value.active.source)
+    }
+
+    @Test
+    fun addScene_validatesTheNameAndKeepsTheActiveScene() {
+        val vm = StreamViewModel()
+
+        assertEquals("Enter a scene name", vm.addScene(" ", VideoSource.SCREEN))
+        assertEquals("A scene with this name already exists", vm.addScene("main", VideoSource.SCREEN))
+        assertNull(vm.addScene("  Desk  ", VideoSource.BACK_CAMERA))
+
+        assertEquals(listOf("Main", "Desk"), vm.scenes.value.scenes.map { it.name })
+        assertEquals("Main", vm.scenes.value.active.name)
+    }
+
+    @Test
+    fun renameDuplicateMoveAndDelete_keepSceneIdsStable() {
+        val vm = StreamViewModel()
+        vm.addScene("Desk", VideoSource.BACK_CAMERA)
+        val desk = vm.scenes.value.scenes.last()
+
+        assertNull(vm.renameScene(desk.id, "Studio"))
+        assertNull(vm.duplicateScene(desk.id))
+        vm.moveScene(desk.id, -1)
+
+        val ids = vm.scenes.value.scenes.map { it.id }
+        assertEquals(desk.id, ids.first())
+        assertEquals(listOf("Studio", "Main", "Studio copy"), vm.scenes.value.scenes.map { it.name })
+        assertEquals(3, ids.toSet().size)
+
+        assertNull(vm.deleteScene(desk.id))
+        assertEquals(listOf("Main", "Studio copy"), vm.scenes.value.scenes.map { it.name })
+    }
+
+    @Test
+    fun invalidSceneOperations_returnErrorsAndChangeNothing() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active
+        val before = vm.scenes.value
+
+        assertEquals("Keep at least one scene", vm.deleteScene(main.id))
+        assertEquals("Scene not found", vm.renameScene("missing", "Name"))
+        assertEquals("Scene not found", vm.duplicateScene("missing"))
+        assertEquals("Scene not found", vm.deleteScene("missing"))
+        assertFalse(vm.selectScene("missing"))
+        vm.moveScene(main.id, -1)
+
+        assertEquals(before, vm.scenes.value)
+    }
+
+    @Test
+    fun selectScene_beforeASession_appliesItsSource() {
+        val vm = StreamViewModel()
+        vm.addScene("Desk", VideoSource.BACK_CAMERA)
+        val desk = vm.scenes.value.scenes.last()
+
+        assertTrue(vm.selectScene(desk.id))
+
+        assertEquals(desk.id, vm.scenes.value.activeSceneId)
+        assertEquals(VideoSource.BACK_CAMERA, vm.videoSettings.value.source)
+    }
+
+    @Test
+    fun sourceControls_editTheActiveScene() {
+        val vm = StreamViewModel()
+        vm.addScene("Desk", VideoSource.SCREEN)
+
+        vm.updateVideoSettings(vm.videoSettings.value.copy(source = VideoSource.FRONT_CAMERA))
+
+        assertEquals(VideoSource.FRONT_CAMERA, vm.scenes.value.active.source)
+        assertEquals(VideoSource.SCREEN, vm.scenes.value.scenes.last().source)
+    }
+
+    @Test
+    fun deletingTheActiveScene_appliesTheNewActiveScenesSource() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active
+        vm.addScene("Desk", VideoSource.BACK_CAMERA)
+
+        assertNull(vm.deleteScene(main.id))
+
+        assertEquals("Desk", vm.scenes.value.active.name)
+        assertEquals(VideoSource.BACK_CAMERA, vm.videoSettings.value.source)
+    }
+
+    @Test
+    fun liveSession_locksSceneManagementButAllowsSameSourceSelection() {
+        val vm = StreamViewModel()
+        vm.addScene("Wide", VideoSource.SCREEN)
+        vm.addScene("Desk", VideoSource.BACK_CAMERA)
+        val (main, wide, desk) = vm.scenes.value.scenes
+        vm.onConnectionSuccess()
+        val before = vm.scenes.value
+
+        assertEquals("Stop streaming to change setup.", vm.addScene("New", VideoSource.SCREEN))
+        assertEquals("Stop streaming to change setup.", vm.renameScene(wide.id, "Changed"))
+        assertEquals("Stop streaming to change setup.", vm.duplicateScene(wide.id))
+        assertEquals("Stop streaming to change setup.", vm.deleteScene(wide.id))
+        vm.moveScene(wide.id, -1)
+        assertEquals(before, vm.scenes.value)
+
+        // A scene with a different source needs the pipeline switch first.
+        assertFalse(vm.selectScene(desk.id))
+        assertEquals(main.id, vm.scenes.value.activeSceneId)
+
+        // A scene with the captured source changes nothing in the pipeline.
+        assertTrue(vm.selectScene(wide.id))
+        assertEquals(wide.id, vm.scenes.value.activeSceneId)
+        assertEquals(VideoSource.SCREEN, vm.videoSettings.value.source)
+    }
+
+    @Test
+    fun preparingSession_rejectsSceneSelection() {
+        val vm = StreamViewModel()
+        vm.addScene("Wide", VideoSource.SCREEN)
+        val wide = vm.scenes.value.scenes.last()
+
+        assertTrue(vm.beginPreparing())
+
+        assertFalse(vm.selectScene(wide.id))
+        assertEquals("Main", vm.scenes.value.active.name)
+    }
+
+    @Test
+    fun liveSwitchToAScene_withoutTheService_changesNothing() {
+        val vm = StreamViewModel()
+        vm.addScene("Desk", VideoSource.BACK_CAMERA)
+        val desk = vm.scenes.value.scenes.last()
+        vm.onConnectionSuccess()
+
+        vm.switchLiveVideoSource(VideoSource.BACK_CAMERA, sceneId = desk.id)
+
+        assertEquals("Streaming service is unavailable", vm.statusMessage.value)
+        assertEquals("Main", vm.scenes.value.active.name)
+        assertEquals(VideoSource.SCREEN, vm.videoSettings.value.source)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun sceneChanges_arePersistedWithTheSettingsSnapshot() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val store = DelayedFirstSaveStore()
+            val vm = StreamViewModel(store)
+            advanceUntilIdle()
+
+            vm.addScene("Desk", VideoSource.BACK_CAMERA)
+            vm.selectScene(vm.scenes.value.scenes.last().id)
+            advanceUntilIdle()
+
+            assertEquals(vm.scenes.value, store.persisted.scenes)
+            assertEquals(VideoSource.BACK_CAMERA, store.persisted.videoSettings.source)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    // --- Scene overlays ---
+
+    @Test
+    fun overlays_areAddedOnTopOfTheirSceneWithStableIds() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+
+        assertNull(vm.addImageOverlay(main, "content://images/logo"))
+        assertNull(vm.addTextOverlay(main, "  Live now  ", "#FFFFFF"))
+        val (logo, title) = vm.scenes.value.active.overlays
+
+        assertEquals(OverlayContent.Image("content://images/logo"), logo.content)
+        assertEquals(OverlayPosition.TOP_RIGHT.frame, logo.frame)
+        assertEquals(OverlayContent.Text("Live now", "#FFFFFF"), title.content)
+        assertEquals(OverlayPosition.BOTTOM_BAR.frame, title.frame)
+
+        vm.setOverlayPosition(main, logo.id, OverlayPosition.TOP_LEFT)
+        vm.toggleOverlayVisibility(main, title.id)
+        vm.moveOverlay(main, logo.id, 1)
+        assertNull(vm.updateTextOverlay(main, title.id, "Back soon", "#FACC15"))
+
+        val overlays = vm.scenes.value.active.overlays
+        assertEquals(listOf(title.id, logo.id), overlays.map { it.id })
+        assertEquals(OverlayPosition.TOP_LEFT.frame, overlays.last().frame)
+        assertEquals(OverlayContent.Text("Back soon", "#FACC15"), overlays.first().content)
+        assertFalse(overlays.first().visible)
+    }
+
+    @Test
+    fun invalidOverlayOperations_returnErrorsAndChangeNothing() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+        vm.addImageOverlay(main, "content://images/logo")
+        val logo = vm.scenes.value.active.overlays.single()
+        val before = vm.scenes.value
+
+        assertEquals("Enter some text", vm.addTextOverlay(main, " ", "#FFFFFF"))
+        assertEquals("Scene not found", vm.addImageOverlay("missing", "content://x"))
+        assertEquals("Layer not found", vm.updateTextOverlay(main, "missing", "Hi", "#FFFFFF"))
+        assertNull(vm.updateTextOverlay(main, logo.id, "Not an image", "#FFFFFF"))
+        assertNull(vm.removeOverlay(main, "missing"))
+
+        assertEquals(before, vm.scenes.value)
+    }
+
+    @Test
+    fun overlayLimit_isReportedWhenTheSceneIsFull() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+        repeat(SceneOverlays.MAX_PER_SCENE) { vm.addTextOverlay(main, "Layer $it", "#FFFFFF") }
+
+        assertEquals("A scene can have up to 5 layers", vm.addImageOverlay(main, "content://x"))
+        assertEquals(SceneOverlays.MAX_PER_SCENE, vm.scenes.value.active.overlays.size)
+    }
+
+    @Test
+    fun liveSession_locksOverlayEditing() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+        vm.addTextOverlay(main, "Live", "#FFFFFF")
+        val title = vm.scenes.value.active.overlays.single()
+        vm.onConnectionSuccess()
+        val before = vm.scenes.value
+
+        assertEquals("Stop streaming to change setup.", vm.addTextOverlay(main, "New", "#FFFFFF"))
+        assertEquals("Stop streaming to change setup.", vm.updateTextOverlay(main, title.id, "X", "#FFFFFF"))
+        vm.setOverlayPosition(main, title.id, OverlayPosition.CENTER)
+        vm.toggleOverlayVisibility(main, title.id)
+        vm.moveOverlay(main, title.id, -1)
+        assertNull(vm.removeOverlay(main, title.id))
+
+        assertEquals(before, vm.scenes.value)
+    }
+
+    @Test
+    fun imageUse_isTrackedAcrossScenes() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+        vm.addImageOverlay(main, "content://images/logo")
+        vm.duplicateScene(main)
+        val copy = vm.scenes.value.scenes.last()
+
+        vm.removeOverlay(main, vm.scenes.value.active.overlays.single().id)
+        assertTrue(vm.isImageUsedByScenes("content://images/logo"))
+
+        vm.deleteScene(copy.id)
+        assertFalse(vm.isImageUsedByScenes("content://images/logo"))
+    }
+
+    @Test
+    fun unavailableOverlays_areReportedInTheLiveStatus() {
+        val vm = StreamViewModel()
+
+        vm.updateUnavailableOverlays(setOf("logo"))
+        assertEquals("Ready to stream", vm.statusMessage.value)
+
+        vm.onConnectionSuccess()
+        vm.updateUnavailableOverlays(setOf("logo"))
+
+        assertEquals(setOf("logo"), vm.unavailableOverlayIds.value)
+        assertEquals("Some layers in Main can't be shown", vm.statusMessage.value)
     }
 
     // --- State Changes ---

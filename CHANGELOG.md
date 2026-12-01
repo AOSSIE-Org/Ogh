@@ -7,6 +7,11 @@ Notable user-visible changes are recorded here. The format follows
 
 ### Added
 
+- Scenes: create, rename, duplicate, reorder, and delete named setups under
+  **Settings → Scenes**, each with its own video source. Switch scenes from
+  Preview before or during a broadcast without reconnecting destinations.
+- Image and text layers in a scene, drawn into the stream above the video with
+  position presets, show/hide, and ordering.
 - Full-frame screen, back-camera, and front-camera source selection.
 - A live pause slate that keeps audio and RTMP connections active; users can
   show the Ogh logo or choose a local image.

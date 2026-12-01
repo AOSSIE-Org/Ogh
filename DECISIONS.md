@@ -137,16 +137,18 @@ crop into the fixed stream canvas rather than rebuilding H.264 or RTMP.
 Render the default logo or a bounded local document into an encoder-sized
 bitmap and apply it as a fully opaque RootEncoder GL filter. Hide/Show changes
 only that filter; it does not destroy or recreate the underlying screen or
-camera source, alter the selected audio source, or disconnect RTMP.
+camera source, alter the selected audio source, or disconnect RTMP. Since
+ADR-019 the slate is added above the scene overlays and removed on its own;
+Hide/Show never clears the filter stack.
 
 ### Consequences
 
 Hide/resume, camera flipping, and screen/camera switching preserve intended
 RTMP and audio continuity without reusing projection result data or creating a
 second VirtualDisplay. A new MediaProjection grant is requested only when a
-live camera-only session first switches to Screen. Camera-over-screen,
-multi-camera composition, scenes, and arbitrary overlays are not represented
-by this architecture. Changing encoded portrait/landscape geometry during a
+live camera-only session first switches to Screen. Camera-over-screen and
+multi-camera composition are not represented by this architecture; scenes and
+image/text overlays are added by ADR-019 on the same pipeline. Changing encoded portrait/landscape geometry during a
 live session is intentionally unsupported because it requires re-preparation
 and is not reliably seamless across RTMP destinations. Custom images remain in
 the document provider and require only a persisted read grant.
@@ -512,3 +514,56 @@ The default interface is deterministic regardless of the prior orientation.
 Users who disable the lock may see a portrait launch before the interface
 follows the device. Android 16 and newer can ignore orientation requests on
 large screens, so the preview must still be correct in a landscape interface.
+
+## ADR-019: Scenes drive the single pipeline; overlays are GL filters
+
+Status: accepted
+
+### Context
+
+Users need reusable, switchable broadcast setups whose output combines the
+captured source with local visual content such as a logo or a caption, on the
+one capture/encode pipeline that feeds every destination (ADR-002). Later work
+adds free layer editing, transitions, and more source kinds to the same scenes,
+so the model and its persistence must be able to grow without a rewrite.
+
+### Decision
+
+A scene is a stable ID, a validated name, one full-frame base `VideoSource`,
+and an ordered list of overlays. The active scene is the single source of truth
+for what the pipeline publishes: `StreamViewModel` keeps `VideoSettings.source`
+equal to the active scene's base source, and the Preview source controls edit
+the active scene. Scene and overlay IDs never change after creation; a duplicate
+gets a new scene ID. Overlay frames are fractional rectangles of the encoded
+canvas, with presets only as a way to set them. Scenes are part of the
+versioned settings snapshot (ADR-010), and every persisted value is validated
+and repaired on load rather than trusted.
+
+Selecting a scene is a full-frame source change. A scene with the captured
+source becomes active immediately; one with another source goes through the
+serialized live switch and becomes active only after it succeeds. Switching is
+an instant cut. Scene and layer edits are rejected while configuration is
+locked.
+
+The base source stays RootEncoder's `VideoSource`, so a scene without overlays
+uses exactly the existing capture, orientation, and preview path. Overlays are
+RootEncoder object filters drawn bottom first by one service-owned compositor,
+which applies only the differences between the drawn and wanted overlays, keeps
+the pause slate as the top filter, redraws after any fresh GL start (stopping GL
+releases all filters), and reports content it cannot load instead of
+substituting other content. Images are referenced by retained document URI and
+never copied; a URI's read access is released only when no layer or pause image
+uses it.
+
+### Consequences
+
+Scenes, image layers, and text layers add no encoder, capture pipeline, or
+network path, and a live scene switch keeps RTMP connected. Video, screen, and
+camera layers would need a surface-backed filter fed by an existing RootEncoder
+source and are not implemented. Free positioning, rotation, and cropping can
+edit `LayerFrame` without changing the model. Transitions, queued switch
+requests, and a separate preview scene are not part of this decision; a request
+made while a switch is running is ignored and its control is disabled. Layer
+frames are fractions of the picture being published: the landscape canvas, or
+for a camera held upright the centered 9:16 picture RootEncoder fits the
+filtered texture into. Layers are placed again when that picture changes.

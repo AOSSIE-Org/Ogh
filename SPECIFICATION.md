@@ -29,14 +29,15 @@ These properties define Ogh:
 - Media travels from the Android device to destinations selected by the user.
 - Ogh operates no account server, media relay, analytics service, advertising
   service, or telemetry endpoint.
-- A session has one full-frame video source and one optional encoded audio
-  track.
+- A session has one full-frame base video source, drawn beneath the active
+  scene's image and text overlays, and one optional encoded audio track.
 - Capture and encoding happen once. RootEncoder `MultiStream` fans the encoded
   packets out to all enabled destinations.
 - A manual RTMP destination and each connected provider destination can be
   enabled or disabled independently.
-- Hiding video covers the full-frame source with a still-image filter; it does
-  not stop capture, alter audio, or intentionally disconnect RTMP.
+- Hiding video covers the composed output with a still-image filter drawn above
+  every overlay; it does not stop capture, alter audio, remove overlays, or
+  intentionally disconnect RTMP.
 - OAuth clients are native/public clients. The APK contains public client IDs
   and no client secret.
 - User settings survive process and device restart. MediaProjection consent
@@ -56,6 +57,10 @@ manual RTMP destination exists. Preview contains:
   while live and can naturally include Ogh recursively;
 - the centered Ogh mark, a Settings action while idle, and a preparation/live/
   video-hidden badge;
+- when more than one scene exists, a horizontally scrolling row of scene chips
+  (announced as **Scenes**) above the destination strip, with the active scene
+  selected; it is usable before and during a session and disabled while
+  preparing or switching, and a single-scene setup does not show it;
 - a compact status overlay with duration and bitrate during a session attempt;
 - a **Sending to** strip naming each enabled destination with its color, or
   **No destination enabled** with a **Set up** action that opens Destinations
@@ -100,18 +105,26 @@ RTMP outputs and audio are not rebuilt. Switching from a camera-only session to
 Screen requests MediaProjection consent if the session does not already hold
 it. Rapid source changes are serialized and show a switching state.
 
+Selecting a scene is a source change. A scene whose source is already captured
+becomes active at once, replacing only the drawn overlays. A scene with another
+source is reached through the same serialized live switch, including its camera
+permission or MediaProjection request; it becomes active only after the
+pipeline has switched, and a denied permission or failed switch leaves the
+previous scene active.
+
 From `PREPARING` through `STREAMING` and `PAUSED`, the Settings action and every
 configuration screen are hidden. Only Preview and its live controls remain.
 Destination, account, metadata, encoding, and pause-image mutations are
 rejected below the UI. Source switching and audio toggles (Microphone, System
-Audio) are the only live configuration exceptions and have dedicated
-service/ViewModel paths.
+Audio) and scene selection are the only live configuration exceptions and have
+dedicated service/ViewModel paths. Scenes and their layers cannot be created,
+edited, reordered, or deleted during a session.
 
 #### Stream details and source
 
 | Setting | Values/default | Use |
 |---|---|---|
-| Source | Screen or Camera; Screen default | full-frame capture source selected on Preview |
+| Source | Screen or Camera; Screen default | full-frame base source of the active scene, selected on Preview |
 | Title | `Ogh Live` | provider broadcast title |
 | Description | empty | provider description |
 | Privacy | Public, Unlisted, Private; Private default | YouTube status |
@@ -160,7 +173,7 @@ each preparation.
 ### 3.4 Settings
 
 Settings is the single scrollable configuration screen. It contains provider
-connection or stream details, Platforms/Destinations/About navigation, and the
+connection or stream details, Platforms/Destinations/Scenes navigation, and the
 Video and pause-image controls. Every change is written through
 `StreamViewModel` into a complete immutable settings snapshot. It is the initial
 screen until a destination exists and is not reachable during a session.
@@ -220,6 +233,43 @@ source applications whose audio-capture policy allows it.
 Defaults apply to a fresh settings document. An existing user's persisted
 choices are retained across upgrades.
 
+#### Scenes
+
+A scene is a named, reusable description of the broadcast: one full-frame base
+source (Screen, Back camera, or Front camera) and up to five overlays drawn
+above it. Every installation starts with one scene, **Main**, using the
+persisted source. **Settings → Scenes** lists scenes in user order with the
+active one marked **Active**; tapping a scene activates it through the same
+path as the Preview chips. Each scene's **⋮** menu offers Layers, Rename,
+Duplicate, Move up, Move down, and Delete. **+ Add** creates a scene with a
+name and a base source chosen from the sources this device offers.
+
+Scene names are trimmed, 1–32 characters, and unique ignoring case; a rejected
+name keeps the dialog open with the reason. A duplicate is inserted directly
+after its original, named "Name copy", then "Name copy 2", and so on, and copies
+its overlays. The last remaining scene cannot be deleted; deleting the active
+scene activates its neighbor and applies that scene's source. A scene's ID never
+changes once created. The Preview **Screen**/**Camera** controls change the
+active scene's base source, so the captured source and the active scene never
+disagree.
+
+**Layers** lists a scene's overlays top first above its base source. **+ Add**
+adds an **Image** (chosen with Android `OpenDocument`, read access retained,
+never copied) or a single line of **Text** (1–80 characters, one of six
+high-contrast colors). Each layer has a visibility switch and a **⋮** menu with
+Edit text (text only), Position, Bring forward, Send backward, and Remove.
+Position offers presets: Full frame, Center, the four corners, Top bar, and
+Bottom bar; images default to Top right and text to Bottom bar. Content is
+fitted inside its frame without distortion; in a camera scene held upright,
+positions are relative to the portrait camera picture. Hidden layers keep their
+place and are not drawn. An image that can no longer be read is left out of the output
+and marked **Can't be shown** on the active scene's Layers screen; while live,
+the status reads **Some layers in <scene> can't be shown**. The stream and other
+layers continue; Ogh never substitutes other content.
+
+Image read access is shared by URI between scene layers and the pause image and
+is released only when the last of them stops using that document.
+
 ### 3.5 Pause slate
 
 **Hide Video** covers the current screen or camera with a fully opaque still
@@ -235,8 +285,9 @@ make a private copy. Selecting the logo releases the prior persisted URI grant.
 If the document cannot be decoded, rendering falls back to the logo.
 
 The bitmap uses bounded decoding, center-crop scaling, encoder dimensions, and
-RootEncoder's GL filter API. Hide/Show clears or applies that single filter and
-requests a keyframe so the change reaches viewers promptly. Audio is independent
+RootEncoder's GL filter API. Hide adds that single filter above every scene
+overlay and Show removes only it, leaving the overlays drawn; each requests a
+keyframe so the change reaches viewers promptly. Audio is independent
 and remains live with the source selected before preparation. **Show Video**
 reveals the selected screen or camera without rebuilding capture or intended
 RTMP connections.
@@ -254,8 +305,10 @@ Navigation uses a clear three-section bottom navigation bar (Stream, Settings, A
 ```text
 Stream ↔ Settings ↔ About
            ├── Platforms
-           └── Destinations
-               └── Add/Edit Destination
+           ├── Destinations
+           │   └── Add/Edit Destination
+           └── Scenes
+               └── Scene layers
 ```
 
 `MainActivity` owns the current `Screen` and renders `OghNavigationBar` across
@@ -406,6 +459,13 @@ mutations are rejected while configuration is locked. A guarded asynchronous
 source-switch operation is exposed separately and disables repeated taps until
 the service finishes the transition.
 
+The ViewModel also owns the `SceneCollection`. It keeps `VideoSettings.source`
+equal to the active scene's base source in one place, validates scene names and
+layer text, generates stable scene and layer IDs, rejects scene and layer edits
+while configuration is locked, and activates a scene with a different source
+only after a successful live switch. It records which of the active scene's
+layers the pipeline could not draw.
+
 The shared destination repository is an in-memory state owner observed by
 Compose. MainActivity synchronizes its manual subset to Android encrypted
 storage and reconstructs provider destinations from connected account records.
@@ -448,6 +508,22 @@ encoder, preview, and audio resources, clears the MediaProjection result,
 removes session callbacks, clears session-only keep-awake state through
 activity coordination, and stops foreground-service status. A bound Preview host can prepare a new camera
 pipeline after cleanup. The app-wide orientation preference remains in force.
+
+Scene overlays are drawn by a service-owned `SceneCompositor` as RootEncoder
+image and text object filters on the same GL pipeline, bottom first, with the
+pause slate always on top. MainActivity pushes the active scene's overlays to
+the service, one update at a time, whenever they change or the service binds.
+The compositor changes only what differs: an unchanged overlay keeps its filter
+and is only repositioned, so a scene switch or one edit never reloads the
+others. Because stopping GL releases every filter, the service draws the
+overlays again whenever preview or streaming starts GL fresh, and forgets them
+when the pipeline is replaced. Layers are laid out on the landscape encoded
+canvas, except while a camera is held upright: RootEncoder then fits the
+filtered texture into a 9:16 camera picture centered in the landscape output,
+so layers are laid out on that portrait picture to keep their aspect ratio.
+Every drawn layer is placed again when physical orientation or the source
+changes. The camera preview center-crops, so a layer near the top or bottom
+edge can be partly hidden in Preview while it is complete in the stream.
 
 The service never restarts a capture session after process death because the
 MediaProjection grant and in-memory endpoints cannot be reconstructed safely.
@@ -541,6 +617,8 @@ the user's token and no secret.
   theme, provider/destination color parsing, and the gradient in-app brand mark;
 - `AppSettings`, `VideoSettings`, `AudioSettings`, `VideoSource`, and
   `Resolution`;
+- `Scene`, `SceneCollection`, `SceneOverlay`, `OverlayContent`, `LayerFrame`,
+  `OverlayPosition`, and the `SceneNames`/`SceneOverlays` validation rules;
 - `Destination` and `DestinationType`;
 - `DestinationRepository` for observable, platform-free collection behavior;
 - `StreamEndpointPlanner` for enabled manual/provider endpoint selection;
@@ -559,10 +637,10 @@ and test boundary, not a separately shipped desktop application.
 
 | Data | Owner and format | Protection/lifetime |
 |---|---|---|
-| Non-secret settings | Preferences DataStore key `settings_json_v1`, JSON schema 1 | private app storage, durable |
+| Non-secret settings and scenes | Preferences DataStore key `settings_json_v1`, JSON schema 3 | private app storage, durable |
 | Manual destinations and keys | `SecureDestinationStorage`, JSON array | AES-256-GCM with Android Keystore |
 | OAuth tokens/account IDs | `TokenManager` + encrypted provider fields | AES-256-GCM with Android Keystore |
-| Custom pause image | external document provider | retained read URI only |
+| Custom pause image and image layers | external document provider | retained read URI only |
 | Provider ingest credentials | preparation/session memory | never persisted |
 | MediaProjection result | active process/session memory | never persisted |
 
@@ -573,7 +651,13 @@ not read as plaintext.
 
 Settings decode field-by-field against `AppSettings()` defaults so missing or
 unknown enum values safely use current defaults. A corrupt complete settings
-document falls back to defaults. DataStore writes replace the full immutable
+document falls back to defaults. Schema 2 added `scenes` (`active` and ordered
+`items` with `id`, `name`, `source`); schema 3 added each scene's `overlays`
+(`id`, `type` `image`/`text`, `uri` or `text`/`color`, `frame`, `visible`). A
+schema 1 document becomes one **Main** scene using its `video.source`; a scene
+without `overlays` has none. Malformed scenes and overlays are dropped without
+losing the rest, and the active scene's source wins over a disagreeing
+`video.source`, which is still written. DataStore writes replace the full immutable
 snapshot transactionally.
 
 Application cloud backup and device-transfer extraction exclude the entire app
@@ -592,6 +676,8 @@ also requests revocation.
 │       │   ├── MainActivity.kt
 │       │   ├── ScreenCaptureService.kt
 │       │   ├── PauseSlateFactory.kt
+│       │   ├── SceneCompositor.kt   # overlay filter diffing and placement
+│       │   ├── GlOverlayFilters.kt  # RootEncoder image/text overlay filters
 │       │   ├── data/          # Android DataStore and encrypted storage
 │       │   ├── oauth/         # auth, token storage, provider clients
 │       │   └── viewmodel/     # session UI state
@@ -659,8 +745,11 @@ nix develop --command bash -lc \
 ```
 
 Shared tests cover defaults, destination collection behavior, endpoint
-planning/joining, configuration-lock policy, statistics formatting, and RTMP
-validation. Android JVM tests cover ViewModel state/destination behavior and
+planning/joining, configuration-lock policy, statistics formatting, RTMP
+validation, and scene and overlay rules (operations, limits, naming, and
+restoring persisted data). Android JVM tests cover ViewModel state/destination
+and scene/layer behavior, overlay placement and filter diffing against a fake
+GL target, and
 per-output RTMP aggregation across pipelines (including replacement racing
 delivery, delayed release, and overlapping terminal callbacks),
 permission predicates, settings and destination codecs, OAuth configuration,
@@ -671,8 +760,10 @@ The Maestro suite runs in this order:
 
 1. initial Settings setup, Preview controls, navigation, and settings/process-death persistence;
 2. manual destination add/edit/delete;
-3. YouTube authorization origin loading; and
-4. Twitch activation origin loading.
+3. scene create/rename/duplicate/delete, name validation, a text layer, and
+   persistence across restart;
+4. YouTube authorization origin loading; and
+5. Twitch activation origin loading.
 
 The browser flows prove navigation to the live provider pages and reject known
 configuration errors. They do not complete real account consent. Provider
@@ -712,9 +803,10 @@ public identifiers and are unrelated to release-signing secrets.
 ## 13. Current product boundaries
 
 The implemented application has no hosted backend, Ogh identity, media relay,
-recording, chat, scene graph, overlays, picture-in-picture camera composition,
-multi-camera composition, adaptive bitrate controller, automatic network
-handoff, desktop/iOS binary, or unattended restart after process death.
+recording, chat, video/screen/camera layers, picture-in-picture camera
+composition, multi-camera composition, free-form layer positioning, scene
+transitions, adaptive bitrate controller, automatic network handoff,
+desktop/iOS binary, or unattended restart after process death.
 
 These are boundaries, not a roadmap. Code, models, permissions, dependencies,
 and documentation must not imply that an absent capability exists.
@@ -734,6 +826,14 @@ A production-ready change preserves all applicable statements below:
   audio enabled, orientation lock, keep-awake, and the Ogh pause logo.
 - Preview source selection and Settings stream details persist in the same
   settings snapshot.
+- Scenes and their layers persist in that snapshot; the active scene's base
+  source is always the captured source, and the last scene cannot be deleted.
+- Selecting a scene while live keeps one encoder and does not intentionally
+  reconnect healthy outputs; a scene with another source becomes active only
+  after the switch succeeds.
+- Overlays are drawn into the encoded output in order, stay below the pause
+  slate, keep their aspect ratio, and an unreadable image is reported, never
+  replaced.
 - Preview audio selection persists, uses two control rows in portrait, and fits
   in one row in landscape.
 - Persisted settings load before **Go Live** can begin and survive process death.
@@ -773,8 +873,8 @@ following dependency order:
 6. Implement MainActivity permission/document/OAuth result orchestration and
    dynamic repository metadata.
 7. Implement the non-sticky foreground service with RootEncoder MultiStream,
-   screen/camera source switching, the pause-slate filter, microphone/playback/
-   mixed audio, notification, and deterministic cleanup.
+   screen/camera source switching, the scene compositor with the pause slate on
+   top, microphone/playback/mixed audio, notification, and deterministic cleanup.
 8. Connect the Android entry point to the shared Preview/Settings flow and
    shallow screens through lifecycle-aware state, a service-backed camera
    preview, and platform callbacks, retaining browser-compatible authorization.
