@@ -33,6 +33,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,11 +41,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ogh.shared.domain.Scene
@@ -309,9 +314,11 @@ private fun SceneDialog(
     onConfirm: (name: String, source: VideoSource) -> String?,
     onDismiss: () -> Unit,
 ) {
-    var name by remember { mutableStateOf(initialName) }
+    // The cursor starts after an existing name, as Android rename fields do.
+    var name by remember { mutableStateOf(TextFieldValue(initialName, TextRange(initialName.length))) }
     var source by remember { mutableStateOf(initialSource) }
     var error by remember { mutableStateOf<String?>(null) }
+    val focusRequester = remember { FocusRequester() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -321,15 +328,21 @@ private fun SceneDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = {
-                        name = it.take(SceneNames.MAX_LENGTH)
+                        name = if (it.text.length > SceneNames.MAX_LENGTH) {
+                            it.copy(text = it.text.take(SceneNames.MAX_LENGTH))
+                        } else {
+                            it
+                        }
                         error = null
                     },
                     label = { Text("Scene name") },
                     singleLine = true,
                     isError = error != null,
                     supportingText = error?.let { message -> { Text(message) } },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                 )
+                // Inside the dialog, so the field exists when focus is requested.
+                LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
                 if (sources != null) {
                     Text("Video source", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -351,7 +364,7 @@ private fun SceneDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                error = onConfirm(name, source)
+                error = onConfirm(name.text, source)
                 if (error == null) onDismiss()
             }) {
                 Text(confirmLabel)

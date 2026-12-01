@@ -37,6 +37,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,12 +45,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ogh.shared.domain.OverlayContent
@@ -384,9 +389,11 @@ private fun TextLayerDialog(
     onConfirm: (text: String, colorHex: String) -> String?,
     onDismiss: () -> Unit,
 ) {
-    var text by remember { mutableStateOf(initialText) }
+    // The cursor starts after existing text, as Android edit fields do.
+    var text by remember { mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length))) }
     var color by remember { mutableStateOf(initialColor) }
     var error by remember { mutableStateOf<String?>(null) }
+    val focusRequester = remember { FocusRequester() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -396,15 +403,21 @@ private fun TextLayerDialog(
                 OutlinedTextField(
                     value = text,
                     onValueChange = {
-                        text = it.take(SceneOverlays.MAX_TEXT_LENGTH)
+                        text = if (it.text.length > SceneOverlays.MAX_TEXT_LENGTH) {
+                            it.copy(text = it.text.take(SceneOverlays.MAX_TEXT_LENGTH))
+                        } else {
+                            it
+                        }
                         error = null
                     },
                     label = { Text("Layer text") },
                     singleLine = true,
                     isError = error != null,
                     supportingText = error?.let { message -> { Text(message) } },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                 )
+                // Inside the dialog, so the field exists when focus is requested.
+                LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
                 Text("Color", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     overlayTextColors.forEach { hex ->
@@ -437,7 +450,7 @@ private fun TextLayerDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                error = onConfirm(text, color)
+                error = onConfirm(text.text, color)
                 if (error == null) onDismiss()
             }) {
                 Text(confirmLabel)
