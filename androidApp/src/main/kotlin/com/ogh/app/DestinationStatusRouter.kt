@@ -10,40 +10,31 @@ import com.ogh.shared.domain.DestinationConnectionStatus
  * the same destinations stay enabled. A status callback delivered late by a
  * previous pipeline (for example an output that was still connecting when Stop
  * was pressed) would otherwise reach the new session's listener and change the
- * status shown for the same destination. Each pipeline therefore reports with
- * the [Pipeline] it was created for, and a listener only receives reports from
- * the pipeline that was current when it was bound.
+ * status shown for the same destination. A listener is therefore bound to the
+ * [OutputSessionTracker.Pipeline] that is current when the session starts, and
+ * only receives reports from that pipeline.
  *
- * Reports are delivered under this router's lock, so once [bind], [clear], or
- * [newPipeline] returns no earlier report is still being delivered. Listeners
- * must not call back into the service or this router.
+ * Reports are delivered under this router's lock, so once [bind] or [clear]
+ * returns no earlier report is still being delivered. Listeners must not call
+ * back into the service or this router.
  */
 internal class DestinationStatusRouter {
 
-    /** Identifies one pipeline's outputs. */
-    class Pipeline internal constructor()
-
     private val lock = Any()
-    private var current: Pipeline? = null
-    private var boundPipeline: Pipeline? = null
+    private var boundPipeline: OutputSessionTracker.Pipeline? = null
     private var listener: ((Int, DestinationConnectionStatus) -> Unit)? = null
 
-    /** Starts a new pipeline; any listener bound to an earlier one stops receiving reports. */
-    fun newPipeline(): Pipeline {
-        val pipeline = Pipeline()
+    /**
+     * Binds [listener] to [pipeline], replacing any earlier listener. A null
+     * [pipeline] (no session is publishing) binds nothing.
+     */
+    fun bind(
+        pipeline: OutputSessionTracker.Pipeline?,
+        listener: (index: Int, status: DestinationConnectionStatus) -> Unit,
+    ) {
         synchronized(lock) {
-            current = pipeline
-            boundPipeline = null
-            listener = null
-        }
-        return pipeline
-    }
-
-    /** Binds [listener] to the current pipeline, replacing any earlier listener. */
-    fun bind(listener: (index: Int, status: DestinationConnectionStatus) -> Unit) {
-        synchronized(lock) {
-            boundPipeline = current
-            this.listener = listener
+            boundPipeline = pipeline
+            this.listener = listener.takeIf { pipeline != null }
         }
     }
 
@@ -56,7 +47,7 @@ internal class DestinationStatusRouter {
     }
 
     /** Delivers [status] for output [index] only if [pipeline] is the one the listener is bound to. */
-    fun report(pipeline: Pipeline, index: Int, status: DestinationConnectionStatus) {
+    fun report(pipeline: OutputSessionTracker.Pipeline, index: Int, status: DestinationConnectionStatus) {
         synchronized(lock) {
             if (pipeline === boundPipeline) listener?.invoke(index, status)
         }

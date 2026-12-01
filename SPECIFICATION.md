@@ -64,11 +64,11 @@ manual RTMP destination exists. Preview contains:
   Disconnected destination is named (up to two, then **+N more**) in a polite
   live region; healthy and connecting outputs are only counted. The rows stay
   after a terminal failure until the next attempt. Per-destination status is
-  routed by `DestinationStatusRouter`: each pipeline reports with its own
-  identity, and the session's listener only receives reports from the pipeline
-  that was current when it was bound, so a late report from a previous session
-  cannot change the next session's status even when it reuses the same
-  destinations and output indexes;
+  reported by `OutputSessionTracker` for the current pipeline only and routed
+  by `DestinationStatusRouter`, which binds the session's listener to the
+  pipeline that was current when the session started, so a late report from a
+  previous session cannot change the next session's status even when it reuses
+  the same destinations and output indexes;
 - before a session only, a strip of chips naming each enabled destination with
   its color, announced to screen readers as **Sending to** followed by the
   names, or **No destination enabled** with a **Set up** action that opens

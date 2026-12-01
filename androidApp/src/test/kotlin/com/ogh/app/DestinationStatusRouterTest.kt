@@ -22,14 +22,14 @@ class DestinationStatusRouterTest {
         val vm = StreamViewModel()
 
         // Session 1 publishes to destinations a and b.
-        val firstPipeline = router.newPipeline()
-        router.bind(vm.destinationStatusListenerFor(listOf("a", "b")))
+        val firstPipeline = pipeline()
+        router.bind(firstPipeline, vm.destinationStatusListenerFor(listOf("a", "b")))
         router.report(firstPipeline, 0, LIVE)
         vm.stopStreaming()
 
         // Session 2 uses the same destinations, so output indexes and IDs repeat.
-        val secondPipeline = router.newPipeline()
-        router.bind(vm.destinationStatusListenerFor(listOf("a", "b")))
+        val secondPipeline = pipeline()
+        router.bind(secondPipeline, vm.destinationStatusListenerFor(listOf("a", "b")))
         router.report(secondPipeline, 0, LIVE)
         router.report(secondPipeline, 1, LIVE)
 
@@ -58,10 +58,10 @@ class DestinationStatusRouterTest {
     @Test
     fun reportsBeforeBindingOrAfterClear_areDropped() {
         val received = CopyOnWriteArrayList<Pair<Int, DestinationConnectionStatus>>()
-        val pipeline = router.newPipeline()
+        val pipeline = pipeline()
 
         router.report(pipeline, 0, CONNECTING)
-        router.bind { index, status -> received += index to status }
+        router.bind(pipeline) { index, status -> received += index to status }
         router.report(pipeline, 0, LIVE)
         router.clear()
         router.report(pipeline, 0, FAILED)
@@ -70,16 +70,46 @@ class DestinationStatusRouterTest {
     }
 
     @Test
-    fun newPipeline_stopsReportsToTheListenerOfTheOldOne() {
+    fun listener_receivesOnlyThePipelineItWasBoundTo() {
         val received = CopyOnWriteArrayList<Pair<Int, DestinationConnectionStatus>>()
-        val old = router.newPipeline()
-        router.bind { index, status -> received += index to status }
+        val old = pipeline()
+        val current = pipeline()
+        router.bind(old) { index, status -> received += index to status }
 
-        val current = router.newPipeline()
-        router.report(old, 0, FAILED)
         router.report(current, 0, LIVE)
+        router.report(old, 0, FAILED)
+
+        assertEquals(listOf(0 to FAILED), received.toList())
+    }
+
+    @Test
+    fun bindingWithoutAPipeline_receivesNothing() {
+        val received = CopyOnWriteArrayList<Pair<Int, DestinationConnectionStatus>>()
+        router.bind(null) { index, status -> received += index to status }
+
+        router.report(pipeline(), 0, LIVE)
 
         assertTrue(received.isEmpty())
+    }
+
+    @Test
+    fun trackerReportsTheStatusOfCurrentPipelineOutputsOnly() {
+        val received = CopyOnWriteArrayList<Pair<Int, DestinationConnectionStatus>>()
+        val tracker = OutputSessionTracker(session = { null }, onOutputStatus = router::report)
+        val oldCheckers = tracker.startGeneration(2)
+        val newCheckers = tracker.startGeneration(2)
+        router.bind(tracker.currentPipeline()) { index, status -> received += index to status }
+
+        oldCheckers[1].onConnectionFailed("late")
+        newCheckers[0].onConnectionStarted("rtmp://a")
+        newCheckers[0].onConnectionSuccess()
+        newCheckers[1].onAuthError()
+        newCheckers[0].onDisconnect()
+
+        assertEquals(
+            listOf(0 to CONNECTING, 0 to LIVE, 1 to FAILED, 0 to DestinationConnectionStatus.DISCONNECTED),
+            received.toList(),
+        )
     }
 
     @Test
@@ -87,8 +117,8 @@ class DestinationStatusRouterTest {
         val order = CopyOnWriteArrayList<String>()
         val delivering = CountDownLatch(1)
         val finishDelivery = CountDownLatch(1)
-        val pipeline = router.newPipeline()
-        router.bind { _, _ ->
+        val pipeline = pipeline()
+        router.bind(pipeline) { _, _ ->
             order += "delivery started"
             delivering.countDown()
             finishDelivery.await(5, TimeUnit.SECONDS)
@@ -99,7 +129,7 @@ class DestinationStatusRouterTest {
         assertTrue(delivering.await(5, TimeUnit.SECONDS))
         // For example the session ending on the MediaProjection callback thread.
         val newSession = thread {
-            router.newPipeline()
+            router.clear()
             order += "next pipeline"
         }
         newSession.join(300)
@@ -110,4 +140,6 @@ class DestinationStatusRouterTest {
         newSession.join(5_000)
         assertEquals(listOf("delivery started", "delivery finished", "next pipeline"), order.toList())
     }
+
+    private fun pipeline() = OutputSessionTracker.Pipeline(outputCount = 2)
 }
