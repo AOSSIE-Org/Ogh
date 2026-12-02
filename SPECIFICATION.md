@@ -60,7 +60,8 @@ manual RTMP destination exists. Preview contains:
 - when more than one scene exists, a horizontally scrolling row of scene chips
   (announced as **Scenes**) above the destination strip, with the active scene
   selected; it is usable before and during a session and disabled while
-  preparing or switching, and a single-scene setup does not show it;
+  preparing or switching, and a single-scene setup does not show it. In
+  landscape it shares one row with the destination strip;
 - a compact status overlay with duration and bitrate during a session attempt;
 - a **Sending to** strip naming each enabled destination with its color, or
   **No destination enabled** with a **Set up** action that opens Destinations

@@ -20,6 +20,10 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,6 +52,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -319,12 +324,20 @@ private fun SceneDialog(
     var source by remember { mutableStateOf(initialSource) }
     var error by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
+    val confirm = {
+        error = onConfirm(name.text, source)
+        if (error == null) onDismiss()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Scrolls when the keyboard or a landscape screen leaves too little height.
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = {
@@ -337,6 +350,9 @@ private fun SceneDialog(
                     },
                     label = { Text("Scene name") },
                     singleLine = true,
+                    // The keyboard's Done key confirms, also when it covers the dialog buttons.
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { confirm() }),
                     isError = error != null,
                     supportingText = error?.let { message -> { Text(message) } },
                     modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
@@ -363,10 +379,7 @@ private fun SceneDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                error = onConfirm(name.text, source)
-                if (error == null) onDismiss()
-            }) {
+            TextButton(onClick = confirm) {
                 Text(confirmLabel)
             }
         },

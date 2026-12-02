@@ -292,17 +292,35 @@ private fun PreviewControls(
                 .padding(horizontal = OghSpacing.Large, vertical = OghSpacing.Medium),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (scenes.scenes.size > 1) {
+            val showScenes = scenes.scenes.size > 1
+            val sceneSelector: @Composable (Modifier) -> Unit = { modifier ->
                 SceneSelector(
                     scenes = scenes,
                     enabled = canChangeSource,
                     onSelectScene = onSelectScene,
+                    modifier = modifier,
                 )
             }
-            DestinationStrip(
-                enabledDestinations = enabledDestinations,
-                onOpenDestinations = onOpenDestinations.takeUnless { streamState.locksConfiguration },
-            )
+            val destinationStrip: @Composable (Modifier) -> Unit = { modifier ->
+                DestinationStrip(
+                    enabledDestinations = enabledDestinations,
+                    onOpenDestinations = onOpenDestinations.takeUnless { streamState.locksConfiguration },
+                    modifier = modifier,
+                )
+            }
+            if (showScenes && useSingleRow) {
+                // Landscape height is scarce: scenes and destinations share one row.
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(OghSpacing.Medium),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    sceneSelector(Modifier.weight(1f))
+                    destinationStrip(Modifier.weight(1f))
+                }
+            } else {
+                if (showScenes) sceneSelector(Modifier.fillMaxWidth())
+                destinationStrip(Modifier.fillMaxWidth())
+            }
             if (useSingleRow) {
                 ControlRow {
                     inputControls()
@@ -345,10 +363,11 @@ private fun ControlRow(
 private fun DestinationStrip(
     enabledDestinations: List<Destination>,
     onOpenDestinations: (() -> Unit)?,
+    modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
     if (enabledDestinations.isEmpty()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = modifier,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -364,9 +383,7 @@ private fun DestinationStrip(
         return
     }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+        modifier = modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(OghSpacing.Small),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -432,11 +449,10 @@ private fun SceneSelector(
     scenes: SceneCollection,
     enabled: Boolean,
     onSelectScene: (String) -> Unit,
+    modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
     LazyRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics { contentDescription = "Scenes" },
+        modifier = modifier.semantics { contentDescription = "Scenes" },
         horizontalArrangement = Arrangement.spacedBy(OghSpacing.Small),
     ) {
         items(scenes.scenes, key = { it.id }) { scene ->
