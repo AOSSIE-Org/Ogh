@@ -31,7 +31,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
@@ -76,7 +75,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -126,6 +124,8 @@ class MainActivity : ComponentActivity() {
             previewServiceBound = true
             ScreenCaptureService.instance?.overlayAvailabilityListener = viewModel::updateUnavailableOverlays
             previewServiceReady = ScreenCaptureService.instance != null
+            // Also retries images that could not be read, for example after the user restored a file.
+            viewModel.onPipelineConnected()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -419,23 +419,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // The active scene's overlays follow the scene onto the pipeline, one update at a time.
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(
-                    viewModel.scenes.map { it.active.overlays }.distinctUntilChanged(),
-                    snapshotFlow { previewServiceReady },
-                ) { overlays, ready -> overlays to ready }
-                    .collect { (overlays, ready) ->
-                        if (ready) {
-                            withContext(Dispatchers.Default) {
-                                ScreenCaptureService.instance?.setSceneOverlays(overlays)
-                            }
-                        }
-                    }
-            }
-        }
-
         setContent {
             val streamState by viewModel.streamState.collectAsStateWithLifecycle()
             val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
@@ -447,6 +430,7 @@ class MainActivity : ComponentActivity() {
             val streamMetadata by viewModel.streamMetadata.collectAsStateWithLifecycle()
             val scenes by viewModel.scenes.collectAsStateWithLifecycle()
             val unavailableOverlayIds by viewModel.unavailableOverlayIds.collectAsStateWithLifecycle()
+            val layerWarning by viewModel.layerWarning.collectAsStateWithLifecycle()
             val connectedAccounts by tokenManager.accounts.collectAsStateWithLifecycle()
 
             LaunchedEffect(destinations.isEmpty(), streamState) {
@@ -516,6 +500,7 @@ class MainActivity : ComponentActivity() {
                                     availableVideoSources = availableVideoSources,
                                     isSourceSwitching = isSourceSwitching,
                                     scenes = scenes,
+                                    layerWarning = layerWarning,
                                 ),
                                 previewContent = { modifier ->
                                     StreamPreview(

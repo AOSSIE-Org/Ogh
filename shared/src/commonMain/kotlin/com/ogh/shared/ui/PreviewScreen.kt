@@ -61,7 +61,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -90,6 +92,8 @@ data class PreviewUiState(
     val availableVideoSources: List<VideoSource>,
     val isSourceSwitching: Boolean = false,
     val scenes: SceneCollection = SceneCollection.default(videoSettings.source),
+    /** Why some of the active scene's layers are not drawn, or null. */
+    val layerWarning: String? = null,
 )
 
 private val ControlHeight = 56.dp
@@ -191,6 +195,7 @@ fun PreviewScreen(
                             bitrate = if (isActive) state.stats.formattedBitrate else null,
                         )
                     }
+                    state.layerWarning?.let { warning -> LayerWarning(warning) }
                 }
 
                 if (!isStreaming && !isPaused && !isPreparing) {
@@ -399,6 +404,23 @@ private fun DestinationStrip(
             }
         }
     }
+}
+
+/**
+ * Says which layers are missing from the output. Separate from the session
+ * status, so operation errors and this warning never replace each other.
+ */
+@Composable
+private fun LayerWarning(message: String) {
+    Text(
+        text = "⚠ $message",
+        style = MaterialTheme.typography.bodyMedium,
+        color = OghColors.Warning,
+        modifier = Modifier
+            .background(Color.Black.copy(alpha = 0.6f), MaterialTheme.shapes.medium)
+            .padding(horizontal = OghSpacing.Medium, vertical = OghSpacing.Small)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 /**

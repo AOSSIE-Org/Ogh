@@ -263,9 +263,13 @@ Bottom bar; images default to Top right and text to Bottom bar. Content is
 fitted inside its frame without distortion; in a camera scene held upright,
 positions are relative to the portrait camera picture. Hidden layers keep their
 place and are not drawn. An image that can no longer be read is left out of the output
-and marked **Can't be shown** on the active scene's Layers screen; while live,
-the status reads **Some layers in <scene> can't be shown**. The stream and other
-layers continue; Ogh never substitutes other content.
+and marked **Can't be shown** on the active scene's Layers screen, and Preview
+shows **⚠ N layer(s) in <scene> can't be shown** before and during a session.
+That warning is separate from the session status, so connection updates and
+operation errors never replace it and it never hides them. It clears once the
+image can be read again (layers are recomposed whenever the service binds,
+for example when Ogh returns to the foreground). The stream and other layers
+continue; Ogh never substitutes other content.
 
 Image read access is shared by URI between scene layers and the pause image and
 is released only when the last of them stops using that document.
@@ -285,9 +289,12 @@ make a private copy. Selecting the logo releases the prior persisted URI grant.
 If the document cannot be decoded, rendering falls back to the logo.
 
 The bitmap uses bounded decoding, center-crop scaling, encoder dimensions, and
-RootEncoder's GL filter API. Hide adds that single filter above every scene
-overlay and Show removes only it, leaving the overlays drawn; each requests a
-keyframe so the change reaches viewers promptly. Audio is independent
+RootEncoder's GL filter API. The slate is drawn by the same overlay filter as
+scene layers (§6.3): Hide replaces the layers with the slate and Show restores
+them, each in a single rendered frame. Hide is reported only after a rendered
+frame shows the slate (or no frame was rendered in 250 ms, in which case none
+was published either); frames rendered before that may still be in the
+encoder. Each requests a keyframe so the change reaches viewers promptly. Audio is independent
 and remains live with the source selected before preparation. **Show Video**
 reveals the selected screen or camera without rebuilding capture or intended
 RTMP connections.
@@ -464,7 +471,7 @@ equal to the active scene's base source in one place, validates scene names and
 layer text, generates stable scene and layer IDs, rejects scene and layer edits
 while configuration is locked, and activates a scene with a different source
 only after a successful live switch. It records which of the active scene's
-layers the pipeline could not draw.
+layers could not be loaded and derives a separate Preview warning from them.
 
 The shared destination repository is an in-memory state owner observed by
 Compose. MainActivity synchronizes its manual subset to Android encrypted
@@ -509,21 +516,39 @@ removes session callbacks, clears session-only keep-awake state through
 activity coordination, and stops foreground-service status. A bound Preview host can prepare a new camera
 pipeline after cleanup. The app-wide orientation preference remains in force.
 
-Scene overlays are drawn by a service-owned `SceneCompositor` as RootEncoder
-image and text object filters on the same GL pipeline, bottom first, with the
-pause slate always on top. MainActivity pushes the active scene's overlays to
-the service, one update at a time, whenever they change or the service binds.
-The compositor changes only what differs: an unchanged overlay keeps its filter
-and is only repositioned, so a scene switch or one edit never reloads the
-others. Because stopping GL releases every filter, the service draws the
-overlays again whenever preview or streaming starts GL fresh, and forgets them
-when the pipeline is replaced. Layers are laid out on the landscape encoded
-canvas, except while a camera is held upright: RootEncoder then fits the
-filtered texture into a 9:16 camera picture centered in the landscape output,
-so layers are laid out on that portrait picture to keep their aspect ratio.
-Every drawn layer is placed again when physical orientation or the source
-changes. The camera preview center-crops, so a layer near the top or bottom
-edge can be partly hidden in Preview while it is complete in the stream.
+Scene layers and the pause slate are drawn by one service-owned
+`SceneOverlayFilter`, a full-texture RootEncoder image filter and the only
+filter Ogh adds. `SceneOverlayRenderer` composes the visible layers, bottom
+first, into one transparent bitmap with Android `Canvas` (or the slate while
+video is hidden). RootEncoder 2.7.5 applies one queued filter operation per
+rendered frame and keeps that queue across a GL stop/start, so Ogh never
+changes filters to change content: a composed bitmap is handed to the GL thread
+(`FrameContentHandOff`) and loaded in the filter's draw call, so every scene
+switch, layer edit, and Hide/Show lands in exactly one frame and a later
+update always replaces an earlier one. The only queued operations are
+`clearFilters()` followed by adding the same filter whenever preview or
+streaming starts GL fresh; replaying those after a restart still leaves exactly
+that filter. Layers of a scene with a different source are held back until the
+base source latches a new frame (at most 1.5 s), so the previous source's last
+frame is never shown with them.
+
+`StreamViewModel` sends every change of what the pipeline shows through one
+serial dispatcher, in the order the state changed: layer pushes when the active
+scene's layers change or the service binds, same-source live scene selection
+(the scene becomes active once its layers are drawn), and live source switches,
+which carry the target scene's layers into `switchVideoSource` so the source and
+layers change together. Go Live sets the layers before any output starts.
+Layers are composed even while GL is stopped, so unreadable images are known
+before a session. Decoded images are kept only while the current composition
+uses them, and the composition's long edge is capped at 1920 px.
+
+Layers are laid out on the landscape encoded canvas, except while a camera is
+held upright: RootEncoder then fits the filtered texture into a 9:16 camera
+picture centered in the landscape output, so layers (and the slate) are
+composed on that portrait picture to keep their aspect ratio, and recomposed
+when physical orientation or the source changes. The camera preview
+center-crops, so a layer near the top or bottom edge can be partly hidden in
+Preview while it is complete in the stream.
 
 The service never restarts a capture session after process death because the
 MediaProjection grant and in-memory endpoints cannot be reconstructed safely.
@@ -655,8 +680,10 @@ document falls back to defaults. Schema 2 added `scenes` (`active` and ordered
 `items` with `id`, `name`, `source`); schema 3 added each scene's `overlays`
 (`id`, `type` `image`/`text`, `uri` or `text`/`color`, `frame`, `visible`). A
 schema 1 document becomes one **Main** scene using its `video.source`; a scene
-without `overlays` has none. Malformed scenes and overlays are dropped without
-losing the rest, and the active scene's source wins over a disagreeing
+without `overlays` has none. Scenes without a usable ID and malformed overlays
+are dropped without losing the rest; names are trimmed, repaired when blank or
+too long, and made unique ignoring case ("Name 2", "Name 3", …) so restored
+scenes follow the same rules as entered ones, and the active scene's source wins over a disagreeing
 `video.source`, which is still written. DataStore writes replace the full immutable
 snapshot transactionally.
 
@@ -676,8 +703,9 @@ also requests revocation.
 │       │   ├── MainActivity.kt
 │       │   ├── ScreenCaptureService.kt
 │       │   ├── PauseSlateFactory.kt
-│       │   ├── SceneCompositor.kt   # overlay filter diffing and placement
-│       │   ├── GlOverlayFilters.kt  # RootEncoder image/text overlay filters
+│       │   ├── OverlayComposition.kt  # layer layout, frame hand-off, image retention
+│       │   ├── SceneOverlayFilter.kt  # the single RootEncoder overlay filter
+│       │   ├── SceneOverlayRenderer.kt # composes layers into one bitmap
 │       │   ├── data/          # Android DataStore and encrypted storage
 │       │   ├── oauth/         # auth, token storage, provider clients
 │       │   └── viewmodel/     # session UI state
@@ -748,8 +776,9 @@ Shared tests cover defaults, destination collection behavior, endpoint
 planning/joining, configuration-lock policy, statistics formatting, RTMP
 validation, and scene and overlay rules (operations, limits, naming, and
 restoring persisted data). Android JVM tests cover ViewModel state/destination
-and scene/layer behavior, overlay placement and filter diffing against a fake
-GL target, and
+and scene/layer behavior including the layer warning, layer layout and
+composition planning, the frame hand-off (latest wins, new-source-frame gating
+and timeout, waiting for a drawn frame), bounded image retention, and
 per-output RTMP aggregation across pipelines (including replacement racing
 delivery, delayed release, and overlapping terminal callbacks),
 permission predicates, settings and destination codecs, OAuth configuration,

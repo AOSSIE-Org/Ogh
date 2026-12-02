@@ -61,9 +61,11 @@ state, or local IDE configuration.
   sources in the same video pipeline. Hide Video uses one opaque pause-slate
   filter and must not destroy the underlying capture source.
 - The active scene's base source is the captured source; keep the two equal in
-  `StreamViewModel` only. Scene overlays are GL filters owned by the service's
-  `SceneCompositor`, with the pause slate always on top; never clear the whole
-  filter stack to hide or show video.
+  `StreamViewModel` only. Scene layers and the pause slate are content of the
+  service's single `SceneOverlayFilter`, swapped on the GL thread in one frame.
+  Never add, remove, or reorder RootEncoder filters to change what is shown:
+  RootEncoder applies one queued filter operation per frame and replays its
+  queue after a GL restart.
 - Use established implementations for RTMP, H.264, AAC, OAuth, TLS, and
   cryptography. Do not create local protocol or crypto implementations.
 

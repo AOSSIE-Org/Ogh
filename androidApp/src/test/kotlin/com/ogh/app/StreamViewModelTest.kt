@@ -517,17 +517,64 @@ class StreamViewModelTest {
     }
 
     @Test
-    fun unavailableOverlays_areReportedInTheLiveStatus() {
+    fun unreadableLayer_isWarnedAboutBeforeGoLiveWithoutTouchingTheStatus() {
         val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+        vm.addImageOverlay(main, "content://images/logo")
+        val logo = vm.scenes.value.active.overlays.single()
 
-        vm.updateUnavailableOverlays(setOf("logo"))
+        vm.updateUnavailableOverlays(setOf(logo.id))
+
+        assertEquals("1 layer in Main can't be shown", vm.layerWarning.value)
         assertEquals("Ready to stream", vm.statusMessage.value)
+    }
+
+    @Test
+    fun layerWarning_survivesConnectionCallbacksAndOperationErrorsWhileLive() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+        vm.addImageOverlay(main, "content://images/a")
+        vm.addImageOverlay(main, "content://images/b")
+        val ids = vm.scenes.value.active.overlays.map { it.id }.toSet()
+        vm.updateUnavailableOverlays(ids)
 
         vm.onConnectionSuccess()
-        vm.updateUnavailableOverlays(setOf("logo"))
+        vm.pauseVideo() // no service: an operation error is reported in the status
 
-        assertEquals(setOf("logo"), vm.unavailableOverlayIds.value)
-        assertEquals("Some layers in Main can't be shown", vm.statusMessage.value)
+        assertEquals("2 layers in Main can't be shown", vm.layerWarning.value)
+        assertEquals("Could not hide video", vm.statusMessage.value)
+    }
+
+    @Test
+    fun layerWarning_clearsWhenTheImageRecovers() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+        vm.addImageOverlay(main, "content://images/logo")
+        vm.updateUnavailableOverlays(setOf(vm.scenes.value.active.overlays.single().id))
+
+        vm.updateUnavailableOverlays(emptySet())
+
+        assertNull(vm.layerWarning.value)
+    }
+
+    @Test
+    fun layerWarning_countsOnlyVisibleLayersOfTheActiveScene() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+        vm.addImageOverlay(main, "content://images/logo")
+        val logo = vm.scenes.value.active.overlays.single()
+        vm.addScene("Desk", VideoSource.SCREEN)
+        vm.updateUnavailableOverlays(setOf(logo.id))
+
+        vm.toggleOverlayVisibility(main, logo.id)
+        assertNull(vm.layerWarning.value)
+
+        vm.toggleOverlayVisibility(main, logo.id)
+        assertEquals("1 layer in Main can't be shown", vm.layerWarning.value)
+
+        // A report for the previous scene's layer does not warn about the new one.
+        vm.selectScene(vm.scenes.value.scenes.last().id)
+        assertNull(vm.layerWarning.value)
     }
 
     // --- State Changes ---

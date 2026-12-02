@@ -29,9 +29,7 @@ import com.pedro.encoder.input.sources.video.NoVideoSource
 import com.pedro.encoder.input.sources.video.Camera2Source
 import com.pedro.encoder.input.sources.video.VideoSource as EncoderVideoSource
 import com.pedro.encoder.input.video.CameraHelper
-import com.pedro.encoder.input.gl.render.filters.`object`.ImageObjectFilterRender
 import com.pedro.encoder.utils.gl.AspectRatioMode
-import com.pedro.encoder.utils.gl.TranslateTo
 import com.pedro.library.multiple.MultiStream
 import com.pedro.library.multiple.MultiType
 import com.ogh.shared.domain.AudioConfig
@@ -61,6 +59,9 @@ class ScreenCaptureService : Service() {
 
     companion object {
         private const val TAG = "ScreenCaptureService"
+
+        /** Longest wait for a rendered frame to show the pause slate (two frames at 15 fps, with margin). */
+        private const val SLATE_APPLY_TIMEOUT_MS = 250L
         private const val CHANNEL_ID = "ogh_streaming_channel"
         private const val NOTIFICATION_ID = 10001
         private const val EXTRA_USES_MEDIA_PROJECTION = "uses_media_projection"
@@ -114,24 +115,28 @@ class ScreenCaptureService : Service() {
         log = { message, isError -> if (isError) Log.e(TAG, message) else Log.i(TAG, message) },
     )
 
-    /** Draws the active scene's overlays and the pause slate on the current pipeline. */
-    private val compositor by lazy {
-        SceneCompositor(
-            GlOverlayFilters(
-                context = applicationContext,
-                glInterface = { multiStream.getGlInterface() },
-                canvasSize = ::overlayCanvasSize,
-            ),
-        )
-    }
+    /**
+     * Draws the active scene's layers, or the pause slate, as the pipeline's only
+     * filter. One instance serves every pipeline this service creates.
+     */
+    private val overlayFilter by lazy { SceneOverlayFilter(latchedFrameTimestamp = ::latchedFrameTimestamp) }
 
-    /** The active scene's overlays, drawn whenever the pipeline's GL is running. */
+    /** Composes layers for [overlayFilter]; holds decoded images only for the current composition. */
+    private val overlayRenderer by lazy { SceneOverlayRenderer(applicationContext) }
+
+    /** The layers of the scene the pipeline shows, including a scene being switched to. */
     private var sceneOverlays: List<SceneOverlay> = emptyList()
 
+    /** The composition size last published, to recompose only when it changes. */
+    private var publishedCanvas: Pair<Int, Int>? = null
+
+    /** True while a live source switch runs, so layout changes wait for the new source. */
+    private var switchingSource = false
+
     /**
-     * Receives the IDs of overlays that are drawn-but-unloadable each time the
-     * overlays are drawn, and an empty set while nothing is drawn. Called under
-     * the service lock; it must not call back into the service.
+     * Receives the IDs of visible layers whose content could not be loaded each
+     * time layers are composed, including before a session. Called under the
+     * service lock; it must not call back into the service.
      */
     @Volatile
     var overlayAvailabilityListener: ((Set<String>) -> Unit)? = null
@@ -213,6 +218,7 @@ class ScreenCaptureService : Service() {
         sessionPrepared = false
         connectionCallback = null
         outputs.retire()
+        overlayRenderer.clear()
     }
 
     // --- Public API for ViewModel/Activity ---
@@ -564,29 +570,21 @@ class ScreenCaptureService : Service() {
     @Synchronized
     fun pauseVideo(): Boolean {
         if (!multiStream.isStreaming || videoPaused) return false
-        var filterApplied = false
         return runCatching {
-            val (canvasWidth, canvasHeight) = encodedVideoDimensions()
-            val bitmap = PauseSlateFactory(applicationContext).create(
-                pauseImageUri?.let(Uri::parse),
-                canvasWidth,
-                canvasHeight,
-            )
-            val pauseFilter = ImageObjectFilterRender().apply {
-                setImage(bitmap)
-                setScale(100f, 100f)
-                setPosition(TranslateTo.CENTER)
-            }
-            // Drawn above the overlays and removed on its own, so the scene underneath stays intact.
-            compositor.showSlate(pauseFilter)
-            filterApplied = true
-            multiStream.requestKeyframe()
             videoPaused = true
+            val generation = publishOverlays()
+            // Report video as hidden only once a rendered frame shows the slate. If GL
+            // draws nothing in that time, no frame is published either.
+            if (!overlayFilter.content.awaitApplied(generation, SLATE_APPLY_TIMEOUT_MS)) {
+                Log.w(TAG, "Pause image not drawn yet; no frame was rendered")
+            }
+            multiStream.requestKeyframe()
             updateNotification("Video hidden — stream remains live")
             true
         }.getOrElse { error ->
             Log.e(TAG, "Failed to display pause image", error)
-            if (filterApplied) compositor.hideSlate()
+            videoPaused = false
+            runCatching { publishOverlays() }
             false
         }
     }
@@ -596,10 +594,10 @@ class ScreenCaptureService : Service() {
     fun resumeVideo(): Boolean {
         if (!multiStream.isStreaming || !videoPaused) return false
         return runCatching {
-            compositor.hideSlate()
+            videoPaused = false
+            publishOverlays()
             applyCameraOrientation()
             multiStream.requestKeyframe()
-            videoPaused = false
             updateNotification("Streaming in progress…")
             true
         }.getOrElse { error ->
@@ -649,45 +647,76 @@ class ScreenCaptureService : Service() {
                 stopSession = { multiStream.stopStream() },
             )
         }
-        // A preview that outlives the stream keeps its GL, so the slate must go with the session.
-        if (videoPaused && isGlActive()) compositor.hideSlate()
-        videoPaused = false
+        // A preview that outlives the stream must show the layers again, not the slate.
+        if (videoPaused) {
+            videoPaused = false
+            runCatching { publishOverlays() }
+        }
     }
 
-    // --- Scene overlays ---
+    // --- Scene layers ---
 
-    /** Sets the active scene's overlays and draws them if the pipeline is running. */
+    /**
+     * Shows [overlays] as the pipeline's layers from the next rendered frame.
+     * Composes them even while GL is stopped, so unreadable images are reported
+     * before a session starts.
+     */
     @Synchronized
     fun setSceneOverlays(overlays: List<SceneOverlay>) {
         sceneOverlays = overlays
-        if (isGlActive()) drawOverlays() else overlayAvailabilityListener?.invoke(emptySet())
+        publishOverlays()
     }
 
     private fun isGlActive(): Boolean =
         ::multiStream.isInitialized && (multiStream.isOnPreview || multiStream.isStreaming)
 
-    private fun drawOverlays() {
-        val unavailable = runCatching { compositor.apply(sceneOverlays) }
-            .getOrElse { error ->
-                Log.e(TAG, "Failed to draw scene overlays", error)
-                sceneOverlays.filter(SceneOverlay::visible).map(SceneOverlay::id).toSet()
-            }
-        if (unavailable.isNotEmpty()) {
-            Log.w(TAG, "Some scene overlays are unavailable: ${describeOverlays(unavailable, sceneOverlays)}")
+    /**
+     * Composes the slate or the current layers for the current canvas and hands
+     * them to the GL thread; returns the submission's generation. With
+     * [waitForNewSourceFrame], layers appear on the first frame the new base
+     * source delivers instead of over the previous source's last frame.
+     */
+    private fun publishOverlays(waitForNewSourceFrame: Boolean = false): Long {
+        val canvas = overlayCanvasSize()
+        publishedCanvas = canvas
+        val (width, height) = canvas
+        if (videoPaused) {
+            val slate = PauseSlateFactory(applicationContext).create(pauseImageUri?.let(Uri::parse), width, height)
+            return overlayFilter.content.submit(slate)
         }
-        overlayAvailabilityListener?.invoke(unavailable)
+        val composition = runCatching { overlayRenderer.compose(sceneOverlays, width, height) }
+            .getOrElse { error ->
+                Log.e(TAG, "Failed to compose scene layers", error)
+                SceneOverlayRenderer.Composition(
+                    SceneOverlayFilter.EMPTY,
+                    sceneOverlays.filter(SceneOverlay::visible).map(SceneOverlay::id).toSet(),
+                )
+            }
+        if (composition.unavailable.isNotEmpty()) {
+            Log.w(TAG, "Some scene layers are unavailable: ${describeOverlays(composition.unavailable, sceneOverlays)}")
+        }
+        overlayAvailabilityListener?.invoke(composition.unavailable)
+        val gate = if (waitForNewSourceFrame && isGlActive()) latchedFrameTimestamp() else null
+        return overlayFilter.content.submit(composition.bitmap, gate)
     }
+
+    /** The base source's latest latched frame timestamp, or 0 before GL has a texture. */
+    private fun latchedFrameTimestamp(): Long =
+        runCatching { multiStream.getGlInterface().surfaceTexture.timestamp }.getOrDefault(0L)
 
     /**
      * Runs [start], which may start the pipeline's GL. A GL that starts fresh has
-     * no filters (stopping GL releases them all), so the overlays are drawn again.
+     * no filters (stopping GL releases them), so the overlay filter is added
+     * again. RootEncoder keeps queued filter operations across a GL stop/start;
+     * Ogh only ever queues this clear-then-add pair, which leaves exactly the
+     * overlay filter in place whichever earlier entries are replayed first.
      */
     private inline fun <T> startingGl(start: () -> T): T {
         val startsFresh = !isGlActive()
         val result = start()
         if (startsFresh && isGlActive()) {
-            compositor.reset()
-            drawOverlays()
+            multiStream.getGlInterface().clearFilters()
+            multiStream.getGlInterface().addFilter(overlayFilter)
         }
         return result
     }
@@ -780,81 +809,95 @@ class ScreenCaptureService : Service() {
      * Changes the full-frame source without rebuilding the encoder or RTMP
      * clients. Calls are serialized so rapid taps cannot overlap camera and
      * MediaProjection transitions.
+     *
+     * [overlays] are the layers of the scene being switched to. They appear on
+     * the first frame the new source delivers, so the previous source's last
+     * frame is never shown with them; a failed switch restores the previous
+     * source and layers the same way.
      */
     @Synchronized
     fun switchVideoSource(
         source: VideoSource,
         resultCode: Int? = null,
         data: Intent? = null,
+        overlays: List<SceneOverlay> = sceneOverlays,
     ): Boolean {
         if (!multiStream.isStreaming) return false
         if (source == selectedVideoSource) return true
 
         val previousSource = selectedVideoSource
         val previousProjection = mediaProjection
+        val previousOverlays = sceneOverlays
         var createdProjection: MediaProjection? = null
-        return runCatching {
-            if (source == VideoSource.SCREEN && mediaProjection == null) {
-                require(resultCode != null && data != null) {
-                    "Screen capture permission is required"
+        switchingSource = true
+        try {
+            return runCatching {
+                if (source == VideoSource.SCREEN && mediaProjection == null) {
+                    require(resultCode != null && data != null) {
+                        "Screen capture permission is required"
+                    }
+                    startForegroundNotification(
+                        usesMediaProjection = true,
+                        usesCamera = previousSource.usesCamera,
+                        usesMicrophone = micEnabled,
+                    )
+                    createdProjection = mediaProjectionManager.getMediaProjection(resultCode, data)
+                        ?: error("Failed to obtain screen capture")
+                    installMediaProjection(createdProjection)
                 }
+                if (source.usesCamera) {
+                    startForegroundNotification(
+                        usesMediaProjection = mediaProjection != null,
+                        usesCamera = true,
+                        usesMicrophone = micEnabled,
+                    )
+                }
+
+                selectedVideoSource = source
+                sceneOverlays = overlays
+                multiStream.changeVideoSource(createVideoSource(source, mediaProjection))
+                multiStream.requestKeyframe()
+                applyCameraOrientation()
+                multiStream.getGlInterface().setAspectRatioMode(
+                    if (source.usesCamera) AspectRatioMode.Fill else AspectRatioMode.Adjust,
+                )
+                publishOverlays(waitForNewSourceFrame = true)
                 startForegroundNotification(
-                    usesMediaProjection = true,
+                    usesMediaProjection = mediaProjection != null,
+                    usesCamera = source.usesCamera,
+                    usesMicrophone = micEnabled,
+                )
+                updateNotification(
+                    if (videoPaused) "Video hidden — source selected" else "Streaming in progress…",
+                )
+                true
+            }.getOrElse { error ->
+                Log.e(TAG, "Failed to switch video source", error)
+                selectedVideoSource = previousSource
+                sceneOverlays = previousOverlays
+                if (createdProjection != null && previousProjection == null) {
+                    closeScreenSource()
+                    clearMediaProjection()
+                }
+                runCatching {
+                    multiStream.changeVideoSource(
+                        createVideoSource(previousSource, previousProjection),
+                    )
+                    multiStream.requestKeyframe()
+                }.onFailure { rollbackError ->
+                    Log.e(TAG, "Failed to restore the previous video source", rollbackError)
+                }
+                applyCameraOrientation()
+                runCatching { publishOverlays(waitForNewSourceFrame = true) }
+                startForegroundNotification(
+                    usesMediaProjection = previousProjection != null,
                     usesCamera = previousSource.usesCamera,
                     usesMicrophone = micEnabled,
                 )
-                createdProjection = mediaProjectionManager.getMediaProjection(resultCode, data)
-                    ?: error("Failed to obtain screen capture")
-                installMediaProjection(createdProjection)
+                false
             }
-            if (source.usesCamera) {
-                startForegroundNotification(
-                    usesMediaProjection = mediaProjection != null,
-                    usesCamera = true,
-                    usesMicrophone = micEnabled,
-                )
-            }
-
-            selectedVideoSource = source
-            multiStream.changeVideoSource(createVideoSource(source, mediaProjection))
-            multiStream.requestKeyframe()
-            applyCameraOrientation()
-            multiStream.getGlInterface().setAspectRatioMode(
-                if (source.usesCamera) AspectRatioMode.Fill else AspectRatioMode.Adjust,
-            )
-            relayoutOverlays()
-            startForegroundNotification(
-                usesMediaProjection = mediaProjection != null,
-                usesCamera = source.usesCamera,
-                usesMicrophone = micEnabled,
-            )
-            updateNotification(
-                if (videoPaused) "Video hidden — source selected" else "Streaming in progress…",
-            )
-            true
-        }.getOrElse { error ->
-            Log.e(TAG, "Failed to switch video source", error)
-            selectedVideoSource = previousSource
-            if (createdProjection != null && previousProjection == null) {
-                closeScreenSource()
-                clearMediaProjection()
-            }
-            runCatching {
-                multiStream.changeVideoSource(
-                    createVideoSource(previousSource, previousProjection),
-                )
-                multiStream.requestKeyframe()
-            }.onFailure { rollbackError ->
-                Log.e(TAG, "Failed to restore the previous video source", rollbackError)
-            }
-            applyCameraOrientation()
-            relayoutOverlays()
-            startForegroundNotification(
-                usesMediaProjection = previousProjection != null,
-                usesCamera = previousSource.usesCamera,
-                usesMicrophone = micEnabled,
-            )
-            false
+        } finally {
+            switchingSource = false
         }
     }
 
@@ -899,8 +942,6 @@ class ScreenCaptureService : Service() {
 
     private fun initializeStream(count: Int) {
         preparedPreview = null
-        // The previous pipeline's filters went with it.
-        if (::multiStream.isInitialized) compositor.reset()
         multiStream = MultiStream(
             baseContext,
             outputs.startGeneration(count),
@@ -974,8 +1015,9 @@ class ScreenCaptureService : Service() {
             physicalOrientationTracker.current.isPortrait,
     )
 
+    /** Recomposes the layers when the canvas they are laid out on changed shape. */
     private fun relayoutOverlays() {
-        if (isGlActive()) compositor.relayout()
+        if (overlayCanvasSize() != publishedCanvas) publishOverlays(waitForNewSourceFrame = switchingSource)
     }
 
     private fun encodedVideoDimensions(): Pair<Int, Int> =

@@ -80,9 +80,24 @@ class StreamViewModel(
     private val _scenes = MutableStateFlow(SceneCollection.default(_videoSettings.value.source))
     val scenes: StateFlow<SceneCollection> = _scenes.asStateFlow()
 
-    /** Overlays of the active scene that are drawn but whose content could not be loaded. */
+    /** Layers of the scene the pipeline shows whose content could not be loaded. */
     private val _unavailableOverlayIds = MutableStateFlow<Set<String>>(emptySet())
     val unavailableOverlayIds: StateFlow<Set<String>> = _unavailableOverlayIds.asStateFlow()
+
+    /**
+     * Why some of the active scene's layers are missing, shown on Preview before
+     * and during a session; null when every visible layer is drawn. Kept apart
+     * from [statusMessage] so neither replaces the other.
+     */
+    private val _layerWarning = MutableStateFlow<String?>(null)
+    val layerWarning: StateFlow<String?> = _layerWarning.asStateFlow()
+
+    /**
+     * Runs every call that changes what the pipeline shows (layers, live source
+     * and scene switches) one at a time, in the order the state changed, so a
+     * slower earlier update can never overwrite a later one.
+     */
+    private val pipelineDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     private val _settingsLoaded = MutableStateFlow(false)
     val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
@@ -246,9 +261,34 @@ class StreamViewModel(
         val scene = _scenes.value.find(id) ?: return false
         val isLive = state == StreamState.STREAMING || state == StreamState.PAUSED
         if (isLive && scene.source != _videoSettings.value.source) return false
-        updateScenes(_scenes.value.selected(id))
+        val service = ScreenCaptureService.instance
+        if (!isLive || service == null) {
+            updateScenes(_scenes.value.selected(id))
+            return true
+        }
+        // Live: the scene becomes active once the pipeline draws its layers, and
+        // other selections wait until then, like a source switch.
+        _isSourceSwitching.value = true
+        viewModelScope.launch {
+            try {
+                withContext(pipelineDispatcher) { service.setSceneOverlays(scene.overlays) }
+                if (_streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED)) {
+                    _scenes.value = _scenes.value.selected(id)
+                    refreshLayerWarning()
+                    persistSettings()
+                }
+            } finally {
+                _isSourceSwitching.value = false
+            }
+        }
         return true
     }
+
+    /**
+     * Sends the active scene's layers to the service again, for example after it
+     * was (re)bound; this also retries images that could not be read before.
+     */
+    fun onPipelineConnected() = pushActiveOverlays()
 
     // --- Scene overlays ---
 
@@ -309,9 +349,7 @@ class StreamViewModel(
     /** Records which of the active scene's overlays the pipeline could not draw. */
     fun updateUnavailableOverlays(ids: Set<String>) {
         _unavailableOverlayIds.value = ids
-        if (ids.isNotEmpty() && _streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED)) {
-            _statusMessage.value = "Some layers in ${_scenes.value.active.name} can't be shown"
-        }
+        refreshLayerWarning()
     }
 
     private fun addOverlay(sceneId: String, content: OverlayContent, position: OverlayPosition): String? {
@@ -340,11 +378,31 @@ class StreamViewModel(
 
     /** Applies [scenes] and keeps the captured source equal to the active scene's source. */
     private fun updateScenes(scenes: SceneCollection) {
+        val previousOverlays = _scenes.value.active.overlays
         _scenes.value = scenes
         if (_videoSettings.value.source != scenes.active.source) {
             _videoSettings.value = _videoSettings.value.copy(source = scenes.active.source)
         }
+        if (scenes.active.overlays != previousOverlays) pushActiveOverlays()
+        refreshLayerWarning()
         persistSettings()
+    }
+
+    /** Queues the active scene's layers for the service, behind any earlier pipeline update. */
+    private fun pushActiveOverlays() {
+        val service = ScreenCaptureService.instance ?: return
+        val overlays = _scenes.value.active.overlays
+        viewModelScope.launch(pipelineDispatcher) { service.setSceneOverlays(overlays) }
+    }
+
+    private fun refreshLayerWarning() {
+        val scene = _scenes.value.active
+        val missing = scene.overlays.count { it.visible && it.id in _unavailableOverlayIds.value }
+        _layerWarning.value = when (missing) {
+            0 -> null
+            1 -> "1 layer in ${scene.name} can't be shown"
+            else -> "$missing layers in ${scene.name} can't be shown"
+        }
     }
 
     fun updateAudioSettings(settings: AudioSettings) {
@@ -407,6 +465,8 @@ class StreamViewModel(
         _audioSettings.value = settings.audioSettings
         _streamMetadata.value = settings.streamMetadata
         _scenes.value = settings.scenes
+        refreshLayerWarning()
+        pushActiveOverlays()
     }
 
     private fun persistSettings() {
@@ -512,6 +572,9 @@ class StreamViewModel(
         )
         streamStartTimeMs = System.currentTimeMillis()
 
+        // The first published frame must already show this scene's layers.
+        service.setSceneOverlays(_scenes.value.active.overlays)
+
         if (!service.startStreams(endpoints)) {
             streamStartTimeMs = 0
 
@@ -574,8 +637,9 @@ class StreamViewModel(
         _statusMessage.value = "Switching to ${targetScene?.name ?: source.displayName}…"
         viewModelScope.launch {
             try {
-                val switched = withContext(Dispatchers.IO) {
-                    service.switchVideoSource(source, resultCode, data)
+                val overlays = targetScene?.overlays ?: _scenes.value.active.overlays
+                val switched = withContext(pipelineDispatcher) {
+                    service.switchVideoSource(source, resultCode, data, overlays)
                 }
                 if (_streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED)) {
                     if (switched) {
@@ -583,6 +647,7 @@ class StreamViewModel(
                         _scenes.value = targetScene
                             ?.let { _scenes.value.selected(it.id) }
                             ?: _scenes.value.withActiveSource(source)
+                        refreshLayerWarning()
                         persistSettings()
                         _statusMessage.value = if (_streamState.value == StreamState.PAUSED) {
                             "Video hidden — ${targetScene?.name ?: source.displayName} selected"

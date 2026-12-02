@@ -138,8 +138,8 @@ Render the default logo or a bounded local document into an encoder-sized
 bitmap and apply it as a fully opaque RootEncoder GL filter. Hide/Show changes
 only that filter; it does not destroy or recreate the underlying screen or
 camera source, alter the selected audio source, or disconnect RTMP. Since
-ADR-019 the slate is added above the scene overlays and removed on its own;
-Hide/Show never clears the filter stack.
+ADR-019 the slate is content of the single overlay filter, swapped in and out
+in one rendered frame.
 
 ### Consequences
 
@@ -545,13 +545,18 @@ serialized live switch and becomes active only after it succeeds. Switching is
 an instant cut. Scene and layer edits are rejected while configuration is
 locked.
 
-The base source stays RootEncoder's `VideoSource`, so a scene without overlays
-uses exactly the existing capture, orientation, and preview path. Overlays are
-RootEncoder object filters drawn bottom first by one service-owned compositor,
-which applies only the differences between the drawn and wanted overlays, keeps
-the pause slate as the top filter, redraws after any fresh GL start (stopping GL
-releases all filters), and reports content it cannot load instead of
-substituting other content. Images are referenced by retained document URI and
+The base source stays RootEncoder's `VideoSource`. Layers are composed into one
+bitmap and drawn by a single full-texture image filter, which also shows the
+pause slate. RootEncoder 2.7.5 applies one queued filter operation per rendered
+frame and keeps its queue across a GL stop/start, so per-layer filters would
+publish intermediate layer sets and could replay stale operations into a new
+GL. Content therefore never changes through that queue: the composed bitmap is
+handed to the GL thread and loaded in the filter's draw call, making each
+change atomic per frame with the latest change winning. Only `clearFilters()`
+plus adding that same filter is ever queued, at a fresh GL start. Layers of a
+scene with another source wait for the new source's first latched frame. All
+calls that change what the pipeline shows run on one serial dispatcher in state
+order. Content that cannot be loaded is reported, never substituted. Images are referenced by retained document URI and
 never copied; a URI's read access is released only when no layer or pause image
 uses it.
 
