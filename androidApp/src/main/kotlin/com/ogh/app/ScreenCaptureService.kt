@@ -1,5 +1,8 @@
 package org.aossie.ogh
 
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.core.graphics.createBitmap
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -62,6 +65,20 @@ class ScreenCaptureService : Service() {
 
         /** Longest wait for a rendered frame to show the pause slate (two frames at 15 fps, with margin). */
         private const val SLATE_APPLY_TIMEOUT_MS = 250L
+
+        /** Longest wait for a newly started camera's first frame before layers are shown anyway. */
+        private const val CAMERA_FIRST_FRAME_TIMEOUT_MS = 1_500L
+
+        /**
+         * Longest wait for a screen's next frame. Reattaching the display delivers a
+         * frame at once; a static screen may produce no further frame.
+         */
+        private const val SCREEN_FIRST_FRAME_TIMEOUT_MS = 300L
+
+        /** Opaque black shown while the base source changes. */
+        private val SWITCH_COVER: Bitmap by lazy {
+            createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
+        }
         private const val CHANNEL_ID = "ogh_streaming_channel"
         private const val NOTIFICATION_ID = 10001
         private const val EXTRA_USES_MEDIA_PROJECTION = "uses_media_projection"
@@ -676,7 +693,10 @@ class ScreenCaptureService : Service() {
      * [waitForNewSourceFrame], layers appear on the first frame the new base
      * source delivers instead of over the previous source's last frame.
      */
-    private fun publishOverlays(waitForNewSourceFrame: Boolean = false): Long {
+    private fun publishOverlays(
+        waitForNewSourceFrame: Boolean = false,
+        gateTimeoutMs: Long = CAMERA_FIRST_FRAME_TIMEOUT_MS,
+    ): Long {
         val canvas = overlayCanvasSize()
         publishedCanvas = canvas
         val (width, height) = canvas
@@ -697,7 +717,7 @@ class ScreenCaptureService : Service() {
         }
         overlayAvailabilityListener?.invoke(composition.unavailable)
         val gate = if (waitForNewSourceFrame && isGlActive()) latchedFrameTimestamp() else null
-        return overlayFilter.content.submit(composition.bitmap, gate)
+        return overlayFilter.content.submit(composition.bitmap, gate, gateTimeoutMs)
     }
 
     /** The base source's latest latched frame timestamp, or 0 before GL has a texture. */
@@ -706,19 +726,42 @@ class ScreenCaptureService : Service() {
 
     /**
      * Runs [start], which may start the pipeline's GL. A GL that starts fresh has
-     * no filters (stopping GL releases them), so the overlay filter is added
-     * again. RootEncoder keeps queued filter operations across a GL stop/start;
-     * Ogh only ever queues this clear-then-add pair, which leaves exactly the
-     * overlay filter in place whichever earlier entries are replayed first.
+     * no filters (stopping GL releases them), so the overlay filter is set again.
+     * `setFilter` is one queued operation that leaves exactly that filter, so it
+     * applies on the first rendered frame, and replaying it after a later GL
+     * restart (RootEncoder keeps its queue) still leaves exactly that filter.
      */
     private inline fun <T> startingGl(start: () -> T): T {
         val startsFresh = !isGlActive()
         val result = start()
-        if (startsFresh && isGlActive()) {
-            multiStream.getGlInterface().clearFilters()
-            multiStream.getGlInterface().addFilter(overlayFilter)
-        }
+        if (startsFresh && isGlActive()) multiStream.getGlInterface().setFilter(overlayFilter)
         return result
+    }
+
+    /**
+     * Shows the scene's layers (or the slate) once the new base source is ready:
+     * one more frame is rendered under the cover first, so any frame the old
+     * source still delivered is latched before the gate starts; the layers then
+     * appear on the new source's first frame.
+     */
+    private fun revealAfterSourceChange(source: VideoSource) {
+        if (!videoPaused && isGlActive()) coverUntilDrawn()
+        publishOverlays(
+            waitForNewSourceFrame = true,
+            gateTimeoutMs = if (source.usesCamera) CAMERA_FIRST_FRAME_TIMEOUT_MS else SCREEN_FIRST_FRAME_TIMEOUT_MS,
+        )
+    }
+
+    /**
+     * Covers the output with an opaque frame and waits until a rendered frame
+     * shows it, so a source change never shows the old scene's layers over the
+     * new source or the new scene's layers over the old one.
+     */
+    private fun coverUntilDrawn() {
+        val generation = overlayFilter.content.submit(SWITCH_COVER)
+        if (!overlayFilter.content.awaitApplied(generation, SLATE_APPLY_TIMEOUT_MS)) {
+            Log.w(TAG, "Switch cover not drawn yet; no frame was rendered")
+        }
     }
 
     /** Reconfigures the audio source during an active stream without reconnecting RTMP. */
@@ -855,13 +898,14 @@ class ScreenCaptureService : Service() {
 
                 selectedVideoSource = source
                 sceneOverlays = overlays
+                if (!videoPaused && isGlActive()) coverUntilDrawn()
                 multiStream.changeVideoSource(createVideoSource(source, mediaProjection))
                 multiStream.requestKeyframe()
                 applyCameraOrientation()
                 multiStream.getGlInterface().setAspectRatioMode(
                     if (source.usesCamera) AspectRatioMode.Fill else AspectRatioMode.Adjust,
                 )
-                publishOverlays(waitForNewSourceFrame = true)
+                revealAfterSourceChange(source)
                 startForegroundNotification(
                     usesMediaProjection = mediaProjection != null,
                     usesCamera = source.usesCamera,
@@ -880,6 +924,7 @@ class ScreenCaptureService : Service() {
                     clearMediaProjection()
                 }
                 runCatching {
+                    if (!videoPaused && isGlActive()) coverUntilDrawn()
                     multiStream.changeVideoSource(
                         createVideoSource(previousSource, previousProjection),
                     )
@@ -888,7 +933,7 @@ class ScreenCaptureService : Service() {
                     Log.e(TAG, "Failed to restore the previous video source", rollbackError)
                 }
                 applyCameraOrientation()
-                runCatching { publishOverlays(waitForNewSourceFrame = true) }
+                runCatching { revealAfterSourceChange(previousSource) }
                 startForegroundNotification(
                     usesMediaProjection = previousProjection != null,
                     usesCamera = previousSource.usesCamera,
@@ -1015,9 +1060,12 @@ class ScreenCaptureService : Service() {
             physicalOrientationTracker.current.isPortrait,
     )
 
-    /** Recomposes the layers when the canvas they are laid out on changed shape. */
+    /**
+     * Recomposes the layers when the canvas they are laid out on changed shape.
+     * A source switch publishes its own layers once the new source is ready.
+     */
     private fun relayoutOverlays() {
-        if (overlayCanvasSize() != publishedCanvas) publishOverlays(waitForNewSourceFrame = switchingSource)
+        if (!switchingSource && overlayCanvasSize() != publishedCanvas) publishOverlays()
     }
 
     private fun encodedVideoDimensions(): Pair<Int, Int> =

@@ -552,9 +552,11 @@ frame and keeps its queue across a GL stop/start, so per-layer filters would
 publish intermediate layer sets and could replay stale operations into a new
 GL. Content therefore never changes through that queue: the composed bitmap is
 handed to the GL thread and loaded in the filter's draw call, making each
-change atomic per frame with the latest change winning. Only `clearFilters()`
-plus adding that same filter is ever queued, at a fresh GL start. Layers of a
-scene with another source wait for the new source's first latched frame. All
+change atomic per frame with the latest change winning. Only `setFilter()`
+with that same filter is ever queued, at a fresh GL start; it is one operation
+and idempotent when replayed. A change of base source cuts through an opaque
+cover that is confirmed drawn before the source changes and replaced by the
+new scene's layers on the new source's first latched frame. All
 calls that change what the pipeline shows run on one serial dispatcher in state
 order. Content that cannot be loaded is reported, never substituted. Images are referenced by retained document URI and
 never copied; a URI's read access is released only when no layer or pause image

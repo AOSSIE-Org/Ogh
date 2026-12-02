@@ -104,12 +104,25 @@ class OverlayCompositionTest {
     @Test
     fun handOff_gateTimesOutWhenTheNewSourceDeliversNoFrame() {
         var now = 0L
-        val handOff = FrameContentHandOff<String>(clockMs = { now }, gateTimeoutMs = 1_500)
+        val handOff = FrameContentHandOff<String>(clockMs = { now }, defaultGateTimeoutMs = 1_500)
 
         handOff.submit("screen layers", gateOnFrameAfter = 500)
         now = 1_499
         assertNull(handOff.takeForFrame(latchedFrameTimestamp = 500))
         now = 1_500
+
+        assertEquals("screen layers", handOff.takeForFrame(latchedFrameTimestamp = 500))
+    }
+
+    @Test
+    fun handOff_aSubmissionCanUseAShorterGateTimeout() {
+        var now = 0L
+        val handOff = FrameContentHandOff<String>(clockMs = { now })
+
+        handOff.submit("screen layers", gateOnFrameAfter = 500, gateTimeoutMs = 300)
+        now = 299
+        assertNull(handOff.takeForFrame(latchedFrameTimestamp = 500))
+        now = 300
 
         assertEquals("screen layers", handOff.takeForFrame(latchedFrameTimestamp = 500))
     }

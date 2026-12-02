@@ -103,18 +103,19 @@ internal fun planLayers(
  * Content submitted with a gate is held back until the base source delivers a
  * frame newer than the one latched at submission, so layers of a scene with a
  * different source never appear over the previous source's last frame; after
- * [gateTimeoutMs] it is applied anyway (for example a static screen that
+ * the gate timeout it is applied anyway (for example a static screen that
  * produces no new frame). [awaitApplied] lets a caller wait until its
  * submission has been drawn.
  */
 internal class FrameContentHandOff<T : Any>(
     private val clockMs: () -> Long,
-    private val gateTimeoutMs: Long = 1_500,
+    private val defaultGateTimeoutMs: Long = 1_500,
 ) {
     private class Pending<T>(
         val content: T,
         val generation: Long,
         val gateTimestamp: Long?,
+        val gateTimeoutMs: Long,
         val submittedAtMs: Long,
     )
 
@@ -131,11 +132,12 @@ internal class FrameContentHandOff<T : Any>(
 
     /**
      * Submits [content] and returns its generation. With [gateOnFrameAfter], the
-     * content waits for a frame whose timestamp differs from that value.
+     * content waits for a frame whose timestamp differs from that value, for at
+     * most [gateTimeoutMs].
      */
-    fun submit(content: T, gateOnFrameAfter: Long? = null): Long {
+    fun submit(content: T, gateOnFrameAfter: Long? = null, gateTimeoutMs: Long = defaultGateTimeoutMs): Long {
         val generation = lock.withLock { ++nextGeneration }
-        pending.set(Pending(content, generation, gateOnFrameAfter, clockMs()))
+        pending.set(Pending(content, generation, gateOnFrameAfter, gateTimeoutMs, clockMs()))
         return generation
     }
 
@@ -147,7 +149,7 @@ internal class FrameContentHandOff<T : Any>(
         val next = pending.get() ?: return null
         val gated = next.gateTimestamp != null &&
             next.gateTimestamp == latchedFrameTimestamp &&
-            clockMs() - next.submittedAtMs < gateTimeoutMs
+            clockMs() - next.submittedAtMs < next.gateTimeoutMs
         if (gated) return null
         // A newer submission replaces this one and is taken on a later frame.
         if (!pending.compareAndSet(next, null)) return null

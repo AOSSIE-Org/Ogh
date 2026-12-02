@@ -525,12 +525,16 @@ rendered frame and keeps that queue across a GL stop/start, so Ogh never
 changes filters to change content: a composed bitmap is handed to the GL thread
 (`FrameContentHandOff`) and loaded in the filter's draw call, so every scene
 switch, layer edit, and Hide/Show lands in exactly one frame and a later
-update always replaces an earlier one. The only queued operations are
-`clearFilters()` followed by adding the same filter whenever preview or
-streaming starts GL fresh; replaying those after a restart still leaves exactly
-that filter. Layers of a scene with a different source are held back until the
-base source latches a new frame (at most 1.5 s), so the previous source's last
-frame is never shown with them.
+update always replaces an earlier one. The only queued operation is
+`setFilter()` with that same filter whenever preview or streaming starts GL
+fresh: one operation, applied on the first rendered frame, which still leaves
+exactly that filter if it is replayed after a later restart. A change of base
+source cuts through black: an opaque cover is drawn (and confirmed drawn)
+before the source changes, one more frame is rendered under it so any frame the
+old source still delivered is consumed, and the new scene's layers replace the
+cover on the first frame the new source delivers (at most 1.5 s for a camera,
+0.3 s for a screen, which may produce no new frame while static). Neither
+scene's layers are ever shown over the other scene's source.
 
 `StreamViewModel` sends every change of what the pipeline shows through one
 serial dispatcher, in the order the state changed: layer pushes when the active
