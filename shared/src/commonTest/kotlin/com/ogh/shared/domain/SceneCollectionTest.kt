@@ -111,16 +111,58 @@ class SceneCollectionTest {
     }
 
     @Test
-    fun restore_dropsInvalidEntriesAndRepairsTheActiveScene() {
+    fun restore_dropsScenesWithoutAUsableIdAndRepairsTheActiveScene() {
         val restored = SceneCollection.restore(
-            scenes = listOf(main, main.copy(name = "Duplicate id"), Scene("", "No id", VideoSource.SCREEN),
-                Scene("blank", "  ", VideoSource.SCREEN), cam),
+            scenes = listOf(main, main.copy(name = "Duplicate id"), Scene("", "No id", VideoSource.SCREEN), cam),
             activeSceneId = "gone",
             fallbackSource = VideoSource.FRONT_CAMERA,
         )
 
         assertEquals(listOf(main, cam), restored.scenes)
         assertEquals("main", restored.activeSceneId)
+    }
+
+    @Test
+    fun restore_makesPaddedAndCaseDuplicateNamesUniqueWithoutLosingScenes() {
+        val overlay = SceneOverlay("logo", OverlayContent.Image("content://logo"), OverlayPosition.TOP_RIGHT.frame)
+        val restored = SceneCollection.restore(
+            scenes = listOf(
+                Scene("a", "  Studio  ", VideoSource.SCREEN),
+                Scene("b", "studio", VideoSource.BACK_CAMERA, overlays = listOf(overlay)),
+                Scene("c", "STUDIO ", VideoSource.FRONT_CAMERA),
+                Scene("d", "Studio 2", VideoSource.SCREEN),
+            ),
+            activeSceneId = "b",
+            fallbackSource = VideoSource.SCREEN,
+        )
+
+        assertEquals(listOf("Studio", "studio 2", "STUDIO 3", "Studio 2 2"), restored.scenes.map(Scene::name))
+        assertEquals(listOf("a", "b", "c", "d"), restored.scenes.map(Scene::id))
+        assertEquals(listOf(overlay), restored.find("b")?.overlays)
+        assertEquals("b", restored.activeSceneId)
+        restored.scenes.forEach { scene ->
+            assertNull(SceneNames.validate(scene.name, restored.scenes, editingId = scene.id), scene.name)
+        }
+    }
+
+    @Test
+    fun restore_repairsBlankAndOverlongNamesInsteadOfDroppingTheScene() {
+        val restored = SceneCollection.restore(
+            scenes = listOf(
+                Scene("blank", "   ", VideoSource.SCREEN),
+                Scene("long", "  " + "x".repeat(40), VideoSource.BACK_CAMERA),
+                Scene("blank2", "", VideoSource.SCREEN),
+            ),
+            activeSceneId = null,
+            fallbackSource = VideoSource.SCREEN,
+        )
+
+        assertEquals(listOf("Scene", "x".repeat(32), "Scene 2"), restored.scenes.map(Scene::name))
+    }
+
+    @Test
+    fun restore_keepsAlreadyValidScenesUnchanged() {
+        assertEquals(three, SceneCollection.restore(three.scenes, three.activeSceneId, VideoSource.SCREEN))
     }
 
     @Test

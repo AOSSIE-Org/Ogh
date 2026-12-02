@@ -220,27 +220,33 @@ data class SceneCollection(
 
         /**
          * Rebuilds a collection from persisted values that may be incomplete or
-         * inconsistent: duplicate IDs, blank or over-long names, and invalid or
-         * surplus overlays are dropped,
-         * a missing active scene falls back to the first one, and an empty
-         * result becomes the default scene using [fallbackSource].
+         * inconsistent, keeping every scene that has a usable ID:
+         * - scenes with a blank or repeated ID, and invalid or surplus overlays, are dropped;
+         * - names are trimmed, a blank name becomes "Scene", a long one is shortened,
+         *   and a name equal to an earlier one ignoring case gets " 2", " 3", …
+         *   so the same rules hold as for names entered by the user;
+         * - a missing active scene falls back to the first one, and an empty
+         *   result becomes the default scene using [fallbackSource].
          */
         fun restore(
             scenes: List<Scene>,
             activeSceneId: String?,
             fallbackSource: VideoSource,
         ): SceneCollection {
-            val valid = scenes
-                .filter { it.id.isNotBlank() && SceneNames.validate(it.name) == null }
+            val accepted = mutableListOf<Scene>()
+            scenes
+                .filter { it.id.isNotBlank() }
                 .distinctBy(Scene::id)
-                .map { scene ->
-                    scene.copy(
+                .forEach { scene ->
+                    accepted += scene.copy(
+                        name = SceneNames.unique(SceneNames.normalize(scene.name), accepted),
                         overlays = scene.overlays
                             .filter(SceneOverlays::isValid)
                             .distinctBy(SceneOverlay::id)
                             .take(SceneOverlays.MAX_PER_SCENE),
                     )
                 }
+            val valid: List<Scene> = accepted
             if (valid.isEmpty()) return default(fallbackSource)
             val active = valid.firstOrNull { it.id == activeSceneId }?.id ?: valid.first().id
             return SceneCollection(valid, active)
@@ -271,6 +277,24 @@ object SceneNames {
             else -> null
         }
     }
+
+    /** [name] trimmed and shortened to a valid length; a blank name becomes "Scene". */
+    fun normalize(name: String): String =
+        name.trim().take(MAX_LENGTH).trimEnd().ifEmpty { FALLBACK_NAME }
+
+    /** [name] itself when no scene uses it, ignoring case; otherwise "Name 2", "Name 3", … */
+    fun unique(name: String, scenes: List<Scene>): String {
+        if (validate(name, scenes) == null) return name
+        var number = 2
+        while (true) {
+            val suffix = " $number"
+            val candidate = name.take(MAX_LENGTH - suffix.length).trimEnd() + suffix
+            if (validate(candidate, scenes) == null) return candidate
+            number++
+        }
+    }
+
+    private const val FALLBACK_NAME = "Scene"
 
     /** "Name copy", then "Name copy 2", … — shortened so the result stays a valid name. */
     fun copyName(name: String, scenes: List<Scene>): String {

@@ -103,7 +103,9 @@ class SettingsJsonCodecTest {
 
         val decoded = SettingsJsonCodec.decode(document)
 
-        assertEquals(listOf("a", "d"), decoded.scenes.scenes.map(Scene::id))
+        assertEquals(listOf("a", "c", "d"), decoded.scenes.scenes.map(Scene::id))
+        // A blank stored name is repaired rather than losing the scene.
+        assertEquals("Scene", decoded.scenes.find("c")?.name)
         assertEquals("a", decoded.scenes.activeSceneId)
         assertEquals(24, decoded.videoSettings.fps)
     }
@@ -151,6 +153,23 @@ class SettingsJsonCodecTest {
 
         assertEquals(listOf("ok"), decoded.scenes.active.overlays.map(SceneOverlay::id))
         assertEquals("A", decoded.scenes.active.name)
+    }
+
+    @Test
+    fun decode_duplicateAndPaddedNames_areMadeUniqueAndKeepTheirLayers() {
+        val document = """{"schemaVersion":3,"video":{"source":"SCREEN","fps":50},
+            "scenes":{"active":"b","items":[
+              {"id":"a","name":" Studio ","source":"SCREEN"},
+              {"id":"b","name":"STUDIO","source":"BACK_CAMERA","overlays":[
+                {"id":"t","type":"text","text":"Hi","color":"#FFFFFF",
+                 "frame":{"x":0.1,"y":0.1,"width":0.3,"height":0.3}}]}]}}"""
+
+        val decoded = SettingsJsonCodec.decode(document)
+
+        assertEquals(listOf("Studio", "STUDIO 2"), decoded.scenes.scenes.map(Scene::name))
+        assertEquals(listOf("t"), decoded.scenes.active.overlays.map(SceneOverlay::id))
+        assertEquals(VideoSource.BACK_CAMERA, decoded.videoSettings.source)
+        assertEquals(50, decoded.videoSettings.fps)
     }
 
     @Test
