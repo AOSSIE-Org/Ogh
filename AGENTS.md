@@ -175,6 +175,44 @@ Before completion:
 - complete the pull-request regression checklist or explain every item marked
   not applicable.
 
+## Pull-request review and merge readiness
+
+Apply the scope and independence rules in `CONTRIBUTING.md` to every review.
+Review the actual change, not just its description or the CI badge.
+
+- Establish the intended outcome and issue acceptance criteria. Compare the
+  complete diff against the current target branch, including deletions,
+  generated files, documentation and tests. Preserve previously merged work.
+  Keep only changes needed for the outcome; merge prerequisites first unless
+  maintainers explicitly agree to one coherent combined implementation.
+- Record the exact head and base commits reviewed. Read changed code and its
+  callers, ownership and lifecycle paths, and relevant pinned dependency
+  implementations when needed. Check correctness, failure/cancellation paths,
+  concurrency and stale callbacks, resource release, persistence/migrations,
+  compatibility, privacy/security and performance in proportion to the risk.
+- Check that tests exercise the changed behavior and relevant regressions,
+  including realistic failure paths. A test of an isolated helper is not proof
+  of the integrated runtime behavior. Verify required CI jobs and steps on the
+  latest revision; do not infer device or provider validation from green CI.
+- For UI changes, inspect relevant before/after screenshots or recordings and
+  validate layout, accessibility, rotation, text scaling, disabled states and
+  error feedback. For capture/composition changes, also verify real encoded
+  output, resource cleanup and repeated sessions on suitable devices.
+- Recheck the actual PR checklist after every substantive revision, including
+  integration with newly merged prerequisites. Mark an item complete only
+  after its applicable checks pass; keep unperformed or failed checks unchecked
+  with specific reasons and evidence under Exceptions. Require maintainer
+  agreement for any unresolved exception before recommending a merge.
+- Distinguish newly introduced defects, pre-existing defects, plausible risks
+  requiring investigation, and unverified checks. Cite file/line or test/CI
+  evidence for material findings; do not present a suspected runtime scenario
+  as reproduced. Separate unrelated fixes into their own issues or PRs.
+- Give a clear verdict (ready, minor changes required, or substantial changes
+  required), identifying blockers, non-blocking observations, and verification
+  limitations. Request targeted fixes or investigation with reproducible
+  evidence; do not prescribe unnecessary refactors. A merge recommendation
+  does not authorize an automated approval or merge.
+
 ## Documentation contract
 
 The maintained Markdown set is deliberately sufficient to understand and
