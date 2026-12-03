@@ -1,3 +1,5 @@
+> **Superseded submission branch.** Submit new work to [`prototype-gsoc-2027`](https://github.com/AOSSIE-Org/Ogh/tree/prototype-gsoc-2027/PROTOTYPE). This branch is retained only for history; do not open new submission PRs here.
+
 # Ogh — GSoC 2027 MVP submissions
 
 This branch is for independent applicant submissions for the Everhush OGH idea. The project source is on the [default development branch](https://github.com/AOSSIE-Org/Ogh/tree/master); it is intentionally not copied here.
