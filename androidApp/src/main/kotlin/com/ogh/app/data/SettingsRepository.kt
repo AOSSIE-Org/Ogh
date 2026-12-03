@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
+import com.ogh.shared.domain.RuntimeConfig
 import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.VideoSettings
 import java.io.IOException
@@ -50,8 +51,10 @@ class SettingsRepository(context: Context) : AppSettingsStore {
 
 /** Versioned codec kept separate from DataStore so migrations remain testable. */
 internal object SettingsJsonCodec {
+    private const val SCHEMA_VERSION = 1
+
     fun encode(settings: AppSettings): String = JSONObject().apply {
-        put("schemaVersion", 1)
+        put("schemaVersion", SCHEMA_VERSION)
         put("video", JSONObject().apply {
             put("source", settings.videoSettings.source.name)
             put("resolution", settings.videoSettings.resolution.name)
@@ -78,6 +81,9 @@ internal object SettingsJsonCodec {
 
     fun decode(encoded: String): AppSettings = runCatching {
         val json = JSONObject(encoded)
+        if (json.has("schemaVersion")) {
+            check(json.getInt("schemaVersion") == SCHEMA_VERSION)
+        }
         val defaults = AppSettings()
         val video = json.optJSONObject("video")
         val audio = json.optJSONObject("audio")
@@ -91,8 +97,10 @@ internal object SettingsJsonCodec {
                     defaults.videoSettings.resolution,
                 ),
                 fps = video?.optInt("fps", defaults.videoSettings.fps)
+                    ?.takeIf { it in RuntimeConfig.encoder.supportedFrameRates }
                     ?: defaults.videoSettings.fps,
                 bitrate = video?.optInt("bitrate", defaults.videoSettings.bitrate)
+                    ?.takeIf { it in RuntimeConfig.encoder.supportedVideoBitrates }
                     ?: defaults.videoSettings.bitrate,
                 lockOrientation = video?.optBoolean(
                     "lockOrientation",
@@ -114,8 +122,10 @@ internal object SettingsJsonCodec {
                     defaults.audioSettings.enableSystemAudio,
                 ) ?: defaults.audioSettings.enableSystemAudio,
                 bitrate = audio?.optInt("bitrate", defaults.audioSettings.bitrate)
+                    ?.takeIf { it in RuntimeConfig.encoder.supportedAudioBitrates }
                     ?: defaults.audioSettings.bitrate,
                 sampleRate = audio?.optInt("sampleRate", defaults.audioSettings.sampleRate)
+                    ?.takeIf { it in RuntimeConfig.encoder.supportedAudioSampleRates }
                     ?: defaults.audioSettings.sampleRate,
                 stereo = audio?.optBoolean("stereo", defaults.audioSettings.stereo)
                     ?: defaults.audioSettings.stereo,

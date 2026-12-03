@@ -29,7 +29,7 @@ data class ProviderAccount(
  * Persisted in AppSettings until the user changes it.
  */
 data class StreamMetadata(
-    val title: String = "Ogh Live",
+    val title: String = RuntimeConfig.encoder.defaultStreamTitle,
     val description: String = "",
     val privacyStatus: PrivacyStatus = PrivacyStatus.PRIVATE,
     val latencyMode: LatencyMode = LatencyMode.NORMAL,

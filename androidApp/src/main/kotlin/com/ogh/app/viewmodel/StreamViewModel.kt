@@ -12,6 +12,7 @@ import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.DestinationType
 import com.ogh.shared.domain.LogLevel
+import com.ogh.shared.domain.RuntimeConfig
 import com.ogh.shared.domain.StreamState
 import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.StreamEndpointPlanner
@@ -250,6 +251,11 @@ class StreamViewModel(
      */
     fun validateForStreaming(): String? {
         if (!_settingsLoaded.value) return "Settings are still loading. Try again in a moment."
+        val configError = RuntimeConfig.validateAppSettings(
+            _videoSettings.value,
+            _audioSettings.value,
+        ).firstOrNull()
+        if (configError != null) return configError
         val enabled = destinationRepository.getEnabledDestinations()
         if (enabled.isEmpty()) return "No enabled destinations. Add at least one destination."
         return null

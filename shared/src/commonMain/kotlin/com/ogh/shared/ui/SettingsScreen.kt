@@ -52,23 +52,14 @@ import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.LatencyMode
 import com.ogh.shared.domain.PrivacyStatus
 import com.ogh.shared.domain.Resolution
+import com.ogh.shared.domain.RuntimeConfig
 import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.StreamingProvider
 import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.ui.theme.OghColors
 
-internal val supportedFrameRates = listOf(15, 24, 25, 30, 50, 60)
-internal val supportedVideoBitrates = listOf(
-    800_000,
-    1_500_000,
-    2_500_000,
-    4_500_000,
-    6_000_000,
-    8_000_000,
-    12_000_000,
-    20_000_000,
-    35_000_000,
-)
+internal val supportedFrameRates = RuntimeConfig.encoder.supportedFrameRates
+internal val supportedVideoBitrates = RuntimeConfig.encoder.supportedVideoBitrates
 
 /** Complete non-live configuration surface for destinations, metadata, and video. */
 @Composable

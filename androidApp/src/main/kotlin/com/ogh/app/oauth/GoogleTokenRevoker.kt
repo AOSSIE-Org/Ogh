@@ -1,5 +1,6 @@
 package org.aossie.ogh.oauth
 
+import com.ogh.shared.domain.RuntimeConfig
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -7,7 +8,7 @@ import okhttp3.Request
 /** Revokes a Google OAuth grant without exposing the token in URLs or logs. */
 class GoogleTokenRevoker(
     private val httpClient: OkHttpClient = OkHttpClient(),
-    private val revocationUrl: String = GOOGLE_REVOCATION_URL,
+    private val revocationUrl: String = RuntimeConfig.providers.youtubeRevocationUrl,
 ) {
     fun revoke(token: String) {
         require(token.isNotBlank()) { "Cannot revoke a blank token" }
@@ -23,10 +24,6 @@ class GoogleTokenRevoker(
                 throw GoogleRevocationException(response.code)
             }
         }
-    }
-
-    private companion object {
-        const val GOOGLE_REVOCATION_URL = "https://oauth2.googleapis.com/revoke"
     }
 }
 

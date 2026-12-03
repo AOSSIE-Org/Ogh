@@ -547,6 +547,8 @@ the user's token and no secret.
 - `StreamingProvider`, `ProviderAccount`, `StreamMetadata`, `PrivacyStatus`,
   and `LatencyMode`;
 - `StreamState`, `VideoConfig`, and `AudioConfig` for runtime encoder settings;
+- `RuntimeConfig` (`ProviderEndpointConfig`, `EncoderDefaultsConfig`) for
+  centralized provider endpoints, encoder defaults, and validation;
 - `StreamingStats` for elapsed seconds and current bitrate;
 - log-level/subsystem identifiers; and
 - `RtmpValidator`.
@@ -602,6 +604,7 @@ also requests revocation.
 │   └── src/commonTest/        # platform-free behavior tests, run on JVM
 ├── .maestro/                  # black-box Android flows
 ├── .github/workflows/         # CI build/test/emulator automation
+├── scripts/ci/                # CI configuration and security hygiene checks
 ├── flake.nix                  # supported development environment
 └── *.md                       # maintained product/engineering documents
 ```
@@ -654,18 +657,20 @@ transfers produce correct About links without source changes.
 The complete local non-device gate is:
 
 ```bash
+python3 scripts/ci/check_config_hygiene.py
+python3 -m unittest discover -s scripts/ci -p "test_*.py" -v
 nix develop --command bash -lc \
   './gradlew :shared:jvmTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug'
 ```
 
-Shared tests cover defaults, destination collection behavior, endpoint
-planning/joining, configuration-lock policy, statistics formatting, and RTMP
-validation. Android JVM tests cover ViewModel state/destination behavior and
-per-output RTMP aggregation across pipelines (including replacement racing
-delivery, delayed release, and overlapping terminal callbacks),
-permission predicates, settings and destination codecs, OAuth configuration,
-Twitch device/refresh/revoke flows, YouTube requests/parsing, and Google
-revocation using MockWebServer.
+Shared tests cover defaults, `RuntimeConfig` validation, destination collection
+behavior, endpoint planning/joining, configuration-lock policy, statistics
+formatting, and RTMP validation. Android JVM tests cover ViewModel
+state/destination behavior and per-output RTMP aggregation across pipelines
+(including replacement racing delivery, delayed release, and overlapping terminal
+callbacks), permission predicates, settings and destination codecs (including
+numeric preset validation), OAuth configuration, Twitch device/refresh/revoke
+flows, YouTube requests/parsing, and Google revocation using MockWebServer.
 
 The Maestro suite runs in this order:
 
@@ -679,7 +684,8 @@ configuration errors. They do not complete real account consent. Provider
 consent, token refresh against production, real camera/audio capture, and a
 public broadcast require dedicated accounts and suitable devices.
 
-CI runs unit tests, lint, one debug assembly, and an API 35 emulator-backed
+CI runs configuration/security hygiene checks (`scripts/ci/check_config_hygiene.py`),
+unit tests, lint, one debug assembly, and an API 35 emulator-backed
 Maestro job. The emulator job depends on the build job and downloads that exact
 APK rather than compiling a second copy. It uploads the tested APK and Maestro
 diagnostics as workflow artifacts.
