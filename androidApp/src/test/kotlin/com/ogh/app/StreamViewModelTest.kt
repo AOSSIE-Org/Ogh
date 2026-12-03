@@ -410,7 +410,37 @@ class StreamViewModelTest {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun disabledProvider_isSavedAndStaysOffAfterRestart() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val store = DelayedFirstSaveStore()
+            val first = StreamViewModel(store)
+            advanceUntilIdle()
+            first.addProviderDestination(StreamingProvider.YOUTUBE)
+            first.toggleDestination("provider-youtube")
+            advanceUntilIdle()
+            assertEquals(setOf(DestinationType.YOUTUBE_OAUTH), store.persisted.disabledProviders)
+
+            val restarted = StreamViewModel(
+                object : AppSettingsStore {
+                    override suspend fun load(): AppSettings = store.persisted
+                    override suspend fun save(settings: AppSettings) = Unit
+                },
+            )
+            restarted.addProviderDestination(StreamingProvider.YOUTUBE)
+            advanceUntilIdle()
+
+            assertFalse(restarted.destinationRepository.getById("provider-youtube")!!.enabled)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun disconnectProvider_removesItsDestinationOnly() {
+
         val vm = StreamViewModel()
         vm.addProviderDestination(StreamingProvider.YOUTUBE)
         vm.addProviderDestination(StreamingProvider.TWITCH)
