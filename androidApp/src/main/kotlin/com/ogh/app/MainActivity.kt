@@ -863,7 +863,11 @@ class MainActivity : ComponentActivity() {
                     ?: error("Configure the Twitch client ID")
                 val revoked = runCatching {
                     withContext(Dispatchers.IO) {
-                        twitchAuthClient.revoke(clientId, account.accessToken)
+                        twitchAuthClient.revokeAccount(clientId, account) { refreshed ->
+                            check(tokenManager.saveAccount(refreshed)) {
+                                "Secure token storage is unavailable"
+                            }
+                        }
                     }
                 }
                 if (revoked.isFailure) {
