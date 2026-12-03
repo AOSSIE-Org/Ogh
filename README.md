@@ -12,6 +12,14 @@ public device flow. A capable browser is still required for provider sign-in.
 The name **Ogh** comes from Sanskrit *ogha* (ओघ): a stream, current, torrent, or
 continuous flow. It is pronounced approximately “ohg.”
 
+## Demo Video :
+
+<div align="center">
+  <a href="https://www.youtube.com/watch?v=kW2XmF0Xd70">
+    <img src="https://img.youtube.com/vi/kW2XmF0Xd70/maxresdefault.jpg" alt="Watch Ogh Demo" width="640" height="360" >
+  </a>
+</div>
+
 ## Features
 
 - Full-screen camera preview plus screen, back-camera, or front-camera video.
