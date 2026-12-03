@@ -28,6 +28,11 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Check configuration and security hygiene
+        run: |
+          python3 scripts/ci/check_config_hygiene.py
+          python3 -m unittest discover -s scripts/ci -p "test_*.py" -v
+
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 

@@ -1,6 +1,7 @@
 package org.aossie.ogh.oauth
 
 import com.ogh.shared.domain.ProviderAccount
+import com.ogh.shared.domain.RuntimeConfig
 import com.ogh.shared.domain.StreamingProvider
 import kotlinx.coroutines.delay
 import okhttp3.FormBody
@@ -12,8 +13,9 @@ import org.json.JSONObject
 class TwitchDeviceAuthClient(
     private val httpClient: OkHttpClient = OkHttpClient(),
     private val nowMs: () -> Long = System::currentTimeMillis,
-    private val identityBaseUrl: String = "https://id.twitch.tv/oauth2",
-    private val helixBaseUrl: String = "https://api.twitch.tv/helix",
+    private val identityBaseUrl: String = RuntimeConfig.providers.twitchIdentityBaseUrl,
+    private val helixBaseUrl: String = RuntimeConfig.providers.twitchHelixBaseUrl,
+    private val rtmpIngestBaseUrl: String = RuntimeConfig.providers.twitchRtmpIngestBaseUrl,
 ) {
 
     /** Resolves the authenticated broadcaster's private RTMP endpoint. */
@@ -31,7 +33,8 @@ class TwitchDeviceAuthClient(
         )
         val keys = json.getJSONArray("data")
         if (keys.length() == 0) throw TwitchAuthException("Twitch did not return a stream key")
-        return "rtmp://live.twitch.tv/app/${keys.getJSONObject(0).getString("stream_key")}"
+        val ingestBase = rtmpIngestBaseUrl.trimEnd('/')
+        return "$ingestBase/${keys.getJSONObject(0).getString("stream_key")}"
     }
 
     /** Exchanges a public-client refresh token and returns the rotated token pair. */
@@ -104,7 +107,7 @@ class TwitchDeviceAuthClient(
             val token = try {
                 requestToken(clientId, authorization.deviceCode) ?: continue
             } catch (e: TwitchSlowDownException) {
-                currentInterval += 5
+                currentInterval += SLOW_DOWN_INCREMENT_SECONDS
                 continue
             }
             val user = requestCurrentUser(clientId, token.accessToken)
@@ -192,8 +195,12 @@ class TwitchDeviceAuthClient(
 
     private companion object {
         const val DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
-        const val DEFAULT_POLL_INTERVAL_SECONDS = 5L
-        val SCOPES = listOf("channel:read:stream_key")
+        val DEFAULT_POLL_INTERVAL_SECONDS: Long
+            get() = RuntimeConfig.providers.twitchDefaultPollIntervalSeconds
+        val SLOW_DOWN_INCREMENT_SECONDS: Long
+            get() = RuntimeConfig.providers.twitchSlowDownIncrementSeconds
+        val SCOPES: List<String>
+            get() = RuntimeConfig.providers.twitchScopes
     }
 }
 

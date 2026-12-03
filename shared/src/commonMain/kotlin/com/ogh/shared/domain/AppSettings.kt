@@ -26,9 +26,9 @@ data class AppSettings(
  */
 data class VideoSettings(
     val source: VideoSource = VideoSource.SCREEN,
-    val resolution: Resolution = Resolution.HD_720,
-    val fps: Int = 30,
-    val bitrate: Int = 2_500_000,
+    val resolution: Resolution = RuntimeConfig.encoder.defaultVideoResolution,
+    val fps: Int = RuntimeConfig.encoder.defaultVideoFps,
+    val bitrate: Int = RuntimeConfig.encoder.defaultVideoBitrate,
     val lockOrientation: Boolean = true,
     val keepScreenAwake: Boolean = true,
     val pauseImageUri: String? = null,
@@ -57,9 +57,9 @@ enum class VideoSource(val displayName: String) {
 data class AudioSettings(
     val enableMicrophone: Boolean = true,
     val enableSystemAudio: Boolean = true,
-    val bitrate: Int = 128_000,
-    val sampleRate: Int = 44_100,
-    val stereo: Boolean = false,
+    val bitrate: Int = RuntimeConfig.encoder.defaultAudioBitrate,
+    val sampleRate: Int = RuntimeConfig.encoder.defaultAudioSampleRate,
+    val stereo: Boolean = RuntimeConfig.encoder.defaultAudioStereo,
 )
 
 /**

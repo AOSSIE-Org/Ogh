@@ -45,10 +45,10 @@ enum class StreamState {
  * @property bitrate Target video bitrate in bits per second.
  */
 data class VideoConfig(
-    val width: Int = 1280,
-    val height: Int = 720,
-    val fps: Int = 30,
-    val bitrate: Int = 2_500_000,
+    val width: Int = RuntimeConfig.encoder.defaultVideoResolution.width,
+    val height: Int = RuntimeConfig.encoder.defaultVideoResolution.height,
+    val fps: Int = RuntimeConfig.encoder.defaultVideoFps,
+    val bitrate: Int = RuntimeConfig.encoder.defaultVideoBitrate,
 )
 
 /**
@@ -59,7 +59,7 @@ data class VideoConfig(
  * @property bitrate Target audio bitrate in bits per second.
  */
 data class AudioConfig(
-    val sampleRate: Int = 44_100,
-    val isStereo: Boolean = false,
-    val bitrate: Int = 128_000,
+    val sampleRate: Int = RuntimeConfig.encoder.defaultAudioSampleRate,
+    val isStereo: Boolean = RuntimeConfig.encoder.defaultAudioStereo,
+    val bitrate: Int = RuntimeConfig.encoder.defaultAudioBitrate,
 )

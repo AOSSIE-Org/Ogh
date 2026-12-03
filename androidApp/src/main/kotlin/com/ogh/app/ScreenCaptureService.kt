@@ -36,6 +36,7 @@ import com.pedro.library.multiple.MultiStream
 import com.pedro.library.multiple.MultiType
 import com.ogh.shared.domain.AudioConfig
 import com.ogh.shared.domain.AudioSettings
+import com.ogh.shared.domain.RuntimeConfig
 import com.ogh.shared.domain.VideoConfig
 import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
@@ -136,6 +137,7 @@ class ScreenCaptureService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        RuntimeConfig.requireValidConfiguration()
         Log.i(TAG, "Service created")
 
         notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -347,6 +349,11 @@ class ScreenCaptureService : Service() {
         audioSettings: AudioSettings,
     ): Boolean {
         sessionPrepared = false
+        val configErrors = RuntimeConfig.validateAppSettings(videoSettings, audioSettings)
+        if (configErrors.isNotEmpty()) {
+            Log.e(TAG, "Invalid stream configuration: ${configErrors.joinToString("; ")}")
+            return false
+        }
         val canReusePreview = multiStream.isOnPreview &&
             preparedPreview == videoSettings.previewConfiguration()
         applySettings(videoSettings, audioSettings)
@@ -840,7 +847,7 @@ class ScreenCaptureService : Service() {
             NoVideoSource(),
             NoAudioSource(),
         ).apply {
-            getGlInterface().setForceRender(true, 15)
+            getGlInterface().setForceRender(true, RuntimeConfig.encoder.forceRenderFps)
         }
     }
 

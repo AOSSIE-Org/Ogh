@@ -2,6 +2,7 @@ package org.aossie.ogh.oauth
 
 import com.ogh.shared.domain.LatencyMode
 import com.ogh.shared.domain.PrivacyStatus
+import com.ogh.shared.domain.RuntimeConfig
 import com.ogh.shared.domain.StreamMetadata
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -27,11 +28,10 @@ import java.util.TimeZone
  */
 class YouTubeApiClient(
     private val httpClient: OkHttpClient = OkHttpClient(),
-    private val baseUrl: String = YOUTUBE_API_BASE_URL,
+    private val baseUrl: String = RuntimeConfig.providers.youtubeApiBaseUrl,
 ) {
 
     companion object {
-        private const val YOUTUBE_API_BASE_URL = "https://www.googleapis.com/youtube/v3"
         private val JSON = "application/json; charset=utf-8".toMediaType()
     }
 
@@ -46,7 +46,7 @@ class YouTubeApiClient(
         accessToken: String,
         metadata: StreamMetadata,
     ): YouTubeBroadcastResult {
-        val title = metadata.title.ifBlank { "Ogh Live" }
+        val title = metadata.title.ifBlank { RuntimeConfig.encoder.defaultStreamTitle }
 
         // 1. Create broadcast
         val broadcastBody = JSONObject().apply {
