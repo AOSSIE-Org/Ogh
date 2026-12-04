@@ -1,5 +1,6 @@
 package org.aossie.ogh
 
+import com.ogh.shared.domain.DestinationConnectionStatus
 import com.pedro.common.ConnectChecker
 
 /**
@@ -21,14 +22,15 @@ import com.pedro.common.ConnectChecker
  * lock, so once [startGeneration] or [retire] returns, no callback from an
  * earlier pipeline is still being delivered or can start. Lock order is always
  * caller (for example the service monitor) → this tracker's lock → [session] /
- * [onAllOutputsEnded]; those two must not call back into the service or this
- * tracker synchronously.
+ * [onAllOutputsEnded] / [onOutputStatus]; those must not call back into the
+ * service or this tracker synchronously.
  *
  * Holds no Android types so the lifecycle rules are covered by JVM tests.
  */
 internal class OutputSessionTracker(
     private val session: () -> ConnectChecker?,
     private val onAllOutputsEnded: (Pipeline) -> Unit = {},
+    private val onOutputStatus: (Pipeline, index: Int, DestinationConnectionStatus) -> Unit = { _, _, _ -> },
     private val log: (message: String, isError: Boolean) -> Unit = { _, _ -> },
 ) {
     private val lock = Any()
@@ -67,6 +69,9 @@ internal class OutputSessionTracker(
         synchronized(lock) { current = null }
     }
 
+    /** The pipeline currently publishing, or null after [retire]. */
+    fun currentPipeline(): Pipeline? = synchronized(lock) { current }
+
     /** Whether [pipeline] is still the current one, i.e. its session has not been released. */
     fun isCurrent(pipeline: Pipeline): Boolean = synchronized(lock) { current === pipeline }
 
@@ -102,12 +107,14 @@ internal class OutputSessionTracker(
         }
 
         override fun onConnectionStarted(url: String) = whileCurrent {
+            onOutputStatus(this, index, DestinationConnectionStatus.CONNECTING)
             terminal[index] = false
             log("Destination ${index + 1} connecting", false)
             if (connected.none { it }) session()?.onConnectionStarted("")
         }
 
         override fun onConnectionSuccess() = whileCurrent {
+            onOutputStatus(this, index, DestinationConnectionStatus.LIVE)
             val wasAnyConnected = connected.any { it }
             connected[index] = true
             terminal[index] = false
@@ -118,6 +125,7 @@ internal class OutputSessionTracker(
         // RootEncoder errors may contain a complete RTMP URL and stream key, so the
         // reason is never logged or forwarded.
         override fun onConnectionFailed(reason: String) = whileCurrent {
+            onOutputStatus(this, index, DestinationConnectionStatus.FAILED)
             endOutput("Destination ${index + 1} failed", isError = true) {
                 onConnectionFailed(ALL_OUTPUTS_FAILED)
             }
@@ -128,12 +136,14 @@ internal class OutputSessionTracker(
         }
 
         override fun onDisconnect() = whileCurrent {
+            onOutputStatus(this, index, DestinationConnectionStatus.DISCONNECTED)
             endOutput("Destination ${index + 1} disconnected", isError = false) {
                 onDisconnect()
             }
         }
 
         override fun onAuthError() = whileCurrent {
+            onOutputStatus(this, index, DestinationConnectionStatus.FAILED)
             endOutput("Destination ${index + 1} authentication failed", isError = true) {
                 onAuthError()
             }
