@@ -26,13 +26,25 @@ data class AvcConfigInfo(
     }
 }
 
-/** Parses FLV AVC sequence headers (`AVCPacketType == 0`). Test-only. */
+/**
+ * Parses FLV AVC sequence headers (`AVCPacketType == 0`) to pull out the SPS/PPS and
+ * decoded frame dimensions without spinning up a full H.264 decoder. Test-only, and
+ * expects 4-byte AVCC NALU lengths from RootEncoder/MediaCodec.
+ *
+ * Specs for cross-checking offsets and bit fields:
+ * - FLV v10 (Annex E.4.3.1 `AVCVIDEOPACKET`):
+ *   https://github.com/veovera/enhanced-rtmp/blob/main/docs/legacy/video-file-format-v10-0-spec.pdf
+ * - ITU-T H.264 (sec. 7.3.2.1.1 SPS, sec. 9.1 Exp-Golomb, Table 6-1 crop scaling):
+ *   https://www.itu.int/rec/T-REC-H.264/en
+ * - ISO/IEC 14496-15 (sec. 5.2.4.1 `AVCDecoderConfigurationRecord`)
+ */
 internal object AvcConfigParser {
 
     fun parse(flvPayload: ByteArray): AvcConfigInfo? = runCatching {
-        if (flvPayload.size < 11) return null
+        if (flvPayload.size < 11) return null  // 11 - min size for FLV video tag headers + AVC seq confirmation record
         if ((flvPayload[0].toInt() and 0x0f) != 7 || (flvPayload[1].toInt() and 0xff) != 0) return null
 
+        // -------- Byte Stream Reading Helpers -------- //
         var pos = 5
         fun u8(): Int {
             require(pos < flvPayload.size)
@@ -44,6 +56,7 @@ internal object AvcConfigParser {
             return flvPayload.copyOfRange(pos, pos + len).also { pos += len }
         }
 
+        // -------- Extracting SPS and PPS from AVCDecoderConfigurationRecord ---------- //
         pos += 4 // configurationVersion, profile, compatibility, level
         if ((u8() and 0x03) != 3) return null // Require 4-byte NALU length prefix.
         val spsCount = u8() and 0x1f

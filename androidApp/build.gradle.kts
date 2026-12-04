@@ -127,10 +127,12 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:5.4.0")
     testImplementation("org.json:json:20260522")
 
-    // Instrumented end-to-end tests. ActivityScenario and AndroidJUnitRunner are
-    // the only additions; UI interaction goes through platform UiAutomation
-    // accessibility nodes rather than Espresso/Compose test artifacts.
+    // Instrumented end-to-end tests. Uses UiAutomator (for both app controls
+    // and OS dialogs) and GrantPermissionRule instead of Espresso or Compose
+    // test artifacts; general UI coverage lives in Maestro and :shared.
     androidTestImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test:rules:1.7.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.4.1")
     androidTestImplementation("junit:junit:4.13.2")
 }

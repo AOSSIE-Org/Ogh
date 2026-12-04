@@ -3,12 +3,13 @@ package org.aossie.ogh.testing
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
-import android.os.ParcelFileDescriptor
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.Destination
@@ -16,7 +17,7 @@ import com.ogh.shared.domain.Resolution
 import com.ogh.shared.domain.StreamingProvider
 import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
-import java.util.ArrayDeque
+import java.util.regex.Pattern
 import kotlinx.coroutines.runBlocking
 import org.aossie.ogh.MainActivity
 import org.aossie.ogh.ScreenCaptureService
@@ -24,71 +25,65 @@ import org.aossie.ogh.data.SecureDestinationStorage
 import org.aossie.ogh.data.SettingsRepository
 import org.aossie.ogh.oauth.TokenManager
 import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
+import org.junit.runner.Description
 import org.junit.runners.model.MultipleFailureException
+import org.junit.runners.model.Statement
 
 /**
- * JUnit rule that initializes [OghDeviceDriver] and runs every teardown step
- * independently so a rotation-restore error never skips clearing test data.
+ * JUnit rule that grants required media permissions, initializes [OghDeviceDriver],
+ * and runs every teardown step independently so one cleanup failure never skips another.
  */
-class OghTestRule : ExternalResource() {
+class OghTestRule : TestRule {
 
     internal lateinit var driver: OghDeviceDriver
         private set
     var scenario: ActivityScenario<MainActivity>? = null
 
-    override fun before() {
-        driver = OghDeviceDriver()
-        driver.grantTestPermissions()
-        driver.removeProviderAccounts()
+    private val permissionRule: GrantPermissionRule =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            GrantPermissionRule.grant(Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            GrantPermissionRule.grant(Manifest.permission.CAMERA)
+        }
+
+    private val lifecycleRule = object : ExternalResource() {
+        override fun before() {
+            driver = OghDeviceDriver()
+            driver.removeProviderAccounts()
+        }
+
+        override fun after() {
+            val errors = mutableListOf<Throwable>()
+            runCatching { scenario?.close() }.onFailure(errors::add)
+            scenario = null
+            if (::driver.isInitialized) {
+                runCatching { driver.stopStreamingService() }.onFailure(errors::add)
+                runCatching { driver.clearTestData() }.onFailure(errors::add)
+                runCatching { driver.restoreRotation() }.onFailure(errors::add)
+            }
+            MultipleFailureException.assertEmpty(errors)
+        }
     }
 
-    override fun after() {
-        val errors = mutableListOf<Throwable>()
-        runCatching { scenario?.close() }.onFailure(errors::add)
-        scenario = null
-        if (::driver.isInitialized) {
-            runCatching { driver.stopStreamingService() }.onFailure(errors::add)
-            runCatching { driver.clearTestData() }.onFailure(errors::add)
-            runCatching { driver.restoreRotation() }.onFailure(errors::add)
-        }
-        MultipleFailureException.assertEmpty(errors)
-    }
+    override fun apply(base: Statement, description: Description): Statement =
+        RuleChain.outerRule(permissionRule).around(lifecycleRule).apply(base, description)
 }
 
 /**
  * Instrumented end-to-end driver that seeds app persistence, inspects service state,
- * and interacts through platform UiAutomation accessibility nodes.
+ * and interacts with app and OS UI via UiAutomator.
  */
 internal class OghDeviceDriver {
 
     data class RotationState(val accelerometerRotation: String?, val userRotation: String?)
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val device = UiDevice.getInstance(instrumentation)
     private val targetContext: Context = instrumentation.targetContext.applicationContext
-    private val packageName: String = targetContext.packageName
     private var initialRotation: RotationState? = null
     private var rotationChanged = false
-
-    fun grantTestPermissions() {
-        val required = buildList {
-            add(Manifest.permission.CAMERA)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-        required.forEach { permission ->
-            if (!hasPermission(permission)) {
-                runCatching { instrumentation.uiAutomation.grantRuntimePermission(packageName, permission) }
-            }
-            if (!hasPermission(permission)) {
-                runCatching { shell("pm grant $packageName $permission") }
-            }
-            check(hasPermission(permission)) { "Could not grant $permission to $packageName" }
-        }
-    }
-
-    private fun hasPermission(permission: String): Boolean =
-        targetContext.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     fun removeProviderAccounts() {
         val tokenManager = TokenManager(targetContext)
@@ -154,7 +149,7 @@ internal class OghDeviceDriver {
         ActivityScenario.launch(MainActivity::class.java)
 
     fun hasText(text: String, ignoreCase: Boolean = false): Boolean =
-        findNode(text, ignoreCase) != null
+        findObject(text, ignoreCase) != null
 
     fun waitForText(text: String, timeoutMs: Long = 30_000): Boolean =
         awaitUntil(timeoutMs, pollMs = 100) { hasText(text) }
@@ -211,17 +206,16 @@ internal class OghDeviceDriver {
 
     fun clickText(text: String, timeoutMs: Long = 20_000, ignoreCase: Boolean = false) {
         val ok = awaitUntil(timeoutMs, pollMs = 100) {
-            val node = findNode(text, ignoreCase)
-            val clickable = node?.let(::clickableAncestor)
-            clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val obj = findObject(text, ignoreCase) ?: return@awaitUntil false
+            runCatching {
+                obj.click()
+                true
+            }.getOrDefault(false)
         }
         if (!ok) throw AssertionError("Could not click '$text'. Visible: ${visibleTexts()}")
     }
 
-    fun shell(command: String): String {
-        val fd = instrumentation.uiAutomation.executeShellCommand(command)
-        return ParcelFileDescriptor.AutoCloseInputStream(fd).bufferedReader().use { it.readText() }
-    }
+    fun shell(command: String): String = device.executeShellCommand(command)
 
     fun requestLandscapeRotation(timeoutMs: Long = 5_000) {
         if (initialRotation == null) {
@@ -272,52 +266,18 @@ internal class OghDeviceDriver {
     private fun readSystemSetting(key: String): String? =
         shell("settings get system $key").trim().takeUnless { it.isEmpty() || it == "null" }
 
-    private fun findNode(text: String, ignoreCase: Boolean = false): AccessibilityNodeInfo? {
-        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
-        val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
-        var visited = 0
-        while (queue.isNotEmpty() && visited < 2_000) {
-            visited += 1
-            val node = queue.removeFirst()
-            if (
-                node.text?.toString().equals(text, ignoreCase) ||
-                node.contentDescription?.toString().equals(text, ignoreCase)
-            ) {
-                return node
-            }
-            for (i in 0 until node.childCount) {
-                runCatching { node.getChild(i) }.getOrNull()?.let(queue::add)
-            }
-        }
-        return null
+    private fun findObject(text: String, ignoreCase: Boolean = false): UiObject2? {
+        val pattern = if (ignoreCase) Pattern.compile(Pattern.quote(text), Pattern.CASE_INSENSITIVE) else null
+        return device.findObject(pattern?.let(By::text) ?: By.text(text))
+            ?: device.findObject(pattern?.let(By::desc) ?: By.desc(text))
     }
 
-    private fun visibleTexts(): List<String> {
-        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return emptyList()
-        val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
-        val texts = linkedSetOf<String>()
-        var visited = 0
-        while (queue.isNotEmpty() && visited < 2_000 && texts.size < 80) {
-            visited += 1
-            val node = queue.removeFirst()
-            node.text?.toString()?.takeIf(String::isNotBlank)?.let(texts::add)
-            node.contentDescription?.toString()?.takeIf(String::isNotBlank)?.let(texts::add)
-            for (i in 0 until node.childCount) {
-                runCatching { node.getChild(i) }.getOrNull()?.let(queue::add)
-            }
-        }
-        return texts.toList()
-    }
-
-    private fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        var current: AccessibilityNodeInfo? = node
-        repeat(8) {
-            val nodeRef = current ?: return null
-            if (nodeRef.isClickable && nodeRef.isEnabled) return nodeRef
-            current = runCatching { nodeRef.parent }.getOrNull()
-        }
-        return null
-    }
+    private fun visibleTexts(): List<String> = runCatching {
+        val anyNonEmpty = Pattern.compile(".+", Pattern.DOTALL)
+        val texts = device.findObjects(By.text(anyNonEmpty)).mapNotNull { runCatching { it.text }.getOrNull() }
+        val descs = device.findObjects(By.desc(anyNonEmpty)).mapNotNull { runCatching { it.contentDescription }.getOrNull() }
+        (texts + descs).filter(String::isNotBlank).distinct().take(80)
+    }.getOrDefault(emptyList())
 }
 
 internal inline fun awaitUntil(

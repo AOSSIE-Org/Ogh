@@ -16,10 +16,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 /**
- * Minimal in-process RTMP 1.0 sink (`127.0.0.1:0`) for instrumented end-to-end tests.
+ * Lightweight local RTMP sink (`127.0.0.1:0`) for instrumented tests.
  *
- * Implements only the RTMP simple handshake, chunk formats 0-3, and AMF0 commands/metadata
- * used by RootEncoder 2.7.5.
+ * Covers just enough of RTMP 1.0, AMF0, and FLV for RootEncoder 2.7.5 to connect,
+ * publish, and stream H.264 video (simple handshake, chunk types 0–3, `connect` /
+ * `createStream` / `publish`, and `onMetaData`). Audio packets are ignored.
+ *
+ * Specs for cross-checking wire formats:
+ * - RTMP 1.0 (sec. 5.2 handshake, sec. 5.3 chunking, sec. 7.2 commands):
+ *   https://github.com/veovera/enhanced-rtmp/blob/main/docs/legacy/rtmp-v1-0-spec.pdf
+ * - AMF0 (sec. 2 markers):
+ *   https://github.com/veovera/enhanced-rtmp/blob/main/docs/legacy/amf0-file-format-spec.pdf
+ * - FLV v10 (Annex E.4.3.1 video tags, E.5 metadata):
+ *   https://github.com/veovera/enhanced-rtmp/blob/main/docs/legacy/video-file-format-v10-0-spec.pdf
+ * - RootEncoder client: https://github.com/pedroSG94/RootEncoder
  */
 class LocalRtmpSink(
     val streamKey: String = "test-key",
