@@ -31,7 +31,8 @@ class PauseSlateFactory(private val context: Context) {
         return output
     }
 
-    private fun decodeSampled(uri: Uri, width: Int, height: Int): Bitmap? = runCatching {
+    /** Decodes [uri] downsampled to at most twice [width]×[height], or null when it cannot be read. */
+    fun decodeSampled(uri: Uri, width: Int, height: Int): Bitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, bounds)

@@ -56,6 +56,8 @@ import com.ogh.shared.ui.PreviewScreen
 import com.ogh.shared.ui.PreviewUiState
 import com.ogh.shared.ui.DestinationFormScreen
 import com.ogh.shared.ui.DestinationsScreen
+import com.ogh.shared.ui.SceneLayersScreen
+import com.ogh.shared.ui.ScenesScreen
 import com.ogh.shared.ui.SettingsScreen
 import com.ogh.shared.ui.navigation.NavTab
 import com.ogh.shared.ui.navigation.OghNavigationBar
@@ -63,6 +65,7 @@ import com.ogh.shared.ui.navigation.Screen
 import com.ogh.shared.ui.theme.OghTheme
 import com.ogh.shared.domain.StreamingProvider
 import com.ogh.shared.domain.DestinationType
+import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.StreamState
 import com.ogh.shared.domain.VideoSettings
@@ -72,6 +75,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
@@ -102,16 +106,26 @@ class MainActivity : ComponentActivity() {
     private var currentScreen by mutableStateOf(Screen.PREVIEW)
     private var previousRootScreen by mutableStateOf(Screen.PREVIEW)
     private var editDestinationId by mutableStateOf<String?>(null)
+    private var editSceneId by mutableStateOf<String?>(null)
+
+    /** The scene an image picked from the document picker is added to. */
+    private var pendingImageSceneId: String? = null
     private var previewServiceBound = false
     private var previewServiceReady by mutableStateOf(false)
     private var pendingCameraSource: VideoSource? = null
     private var pendingLiveScreenSwitch = false
+
+    /** The scene a pending camera-permission or screen-capture request was made for, if any. */
+    private var pendingSourceSceneId: String? = null
     private var pendingLiveAudioSettings: AudioSettings? = null
 
     private val previewServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             previewServiceBound = true
+            ScreenCaptureService.instance?.overlayAvailabilityListener = viewModel::updateUnavailableOverlays
             previewServiceReady = ScreenCaptureService.instance != null
+            // Also retries images that could not be read, for example after the user restored a file.
+            viewModel.onPipelineConnected()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -147,6 +161,8 @@ class MainActivity : ComponentActivity() {
     ) { result ->
         val isLiveSwitch = pendingLiveScreenSwitch
         pendingLiveScreenSwitch = false
+        val sceneId = pendingSourceSceneId.takeIf { isLiveSwitch }
+        if (isLiveSwitch) pendingSourceSceneId = null
         val pendingAudio = pendingLiveAudioSettings
 
         if (result.resultCode == RESULT_OK && result.data != null) {
@@ -164,6 +180,7 @@ class MainActivity : ComponentActivity() {
                         VideoSource.SCREEN,
                         result.resultCode,
                         result.data,
+                        sceneId,
                     )
                 }
 
@@ -222,9 +239,11 @@ class MainActivity : ComponentActivity() {
     ) { granted ->
         val requestedSource = pendingCameraSource
         pendingCameraSource = null
+        val sceneId = pendingSourceSceneId
+        pendingSourceSceneId = null
         if (requestedSource != null) {
             if (granted) {
-                applyRequestedVideoSource(requestedSource)
+                applyRequestedVideoSource(requestedSource, sceneId)
             } else {
                 Toast.makeText(
                     this,
@@ -258,8 +277,28 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "Could not keep access to that image", Toast.LENGTH_LONG).show()
             return@registerForActivityResult
         }
-        if (previous != null && previous != uri) releasePauseImagePermission(previous)
         viewModel.updateVideoSettings(viewModel.videoSettings.value.copy(pauseImageUri = uri.toString()))
+        if (previous != null && previous != uri) releaseImageIfUnused(previous.toString())
+    }
+
+    /** Adds a picked image to a scene, keeping read access to it without copying the file. */
+    private val overlayImageLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val sceneId = pendingImageSceneId
+        pendingImageSceneId = null
+        if (uri == null || sceneId == null) return@registerForActivityResult
+        runCatching {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }.onFailure {
+            Toast.makeText(this, "Could not keep access to that image", Toast.LENGTH_LONG).show()
+            return@registerForActivityResult
+        }
+        val error = viewModel.addImageOverlay(sceneId, uri.toString())
+        if (error != null) {
+            releaseImageIfUnused(uri.toString())
+            Toast.makeText(this, error, Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** Handles notification permission request result (Android 13+). */
@@ -389,6 +428,9 @@ class MainActivity : ComponentActivity() {
             val videoSettings by viewModel.videoSettings.collectAsStateWithLifecycle()
             val audioSettings by viewModel.audioSettings.collectAsStateWithLifecycle()
             val streamMetadata by viewModel.streamMetadata.collectAsStateWithLifecycle()
+            val scenes by viewModel.scenes.collectAsStateWithLifecycle()
+            val unavailableOverlayIds by viewModel.unavailableOverlayIds.collectAsStateWithLifecycle()
+            val layerWarning by viewModel.layerWarning.collectAsStateWithLifecycle()
             val connectedAccounts by tokenManager.accounts.collectAsStateWithLifecycle()
 
             LaunchedEffect(destinations.isEmpty(), streamState) {
@@ -457,6 +499,8 @@ class MainActivity : ComponentActivity() {
                                     audioSettings = audioSettings,
                                     availableVideoSources = availableVideoSources,
                                     isSourceSwitching = isSourceSwitching,
+                                    scenes = scenes,
+                                    layerWarning = layerWarning,
                                 ),
                                 previewContent = { modifier ->
                                     StreamPreview(
@@ -476,7 +520,60 @@ class MainActivity : ComponentActivity() {
                                 onPauseVideo = viewModel::pauseVideo,
                                 onResumeVideo = viewModel::resumeVideo,
                                 onOpenDestinations = { navigateToConfiguration(Screen.DESTINATIONS) },
+                                onSelectScene = ::onSceneSelected,
                             )
+                            Screen.SCENES -> ScenesScreen(
+                                scenes = scenes,
+                                availableSources = availableVideoSources,
+                                onBack = { navigateBack() },
+                                onSelectScene = ::onSceneSelected,
+                                onEditLayers = { id ->
+                                    editSceneId = id
+                                    currentScreen = Screen.SCENE_LAYERS
+                                },
+                                onAddScene = viewModel::addScene,
+                                onRenameScene = viewModel::renameScene,
+                                onDuplicateScene = viewModel::duplicateScene,
+                                onMoveScene = viewModel::moveScene,
+                                onDeleteScene = ::deleteScene,
+                            )
+                            Screen.SCENE_LAYERS -> {
+                                val scene = editSceneId?.let(scenes::find)
+                                if (scene == null) {
+                                    LaunchedEffect(Unit) { currentScreen = Screen.SCENES }
+                                } else {
+                                    SceneLayersScreen(
+                                        scene = scene,
+                                        // Availability is known only for the scene being drawn.
+                                        unavailableOverlayIds = if (scene.id == scenes.activeSceneId) {
+                                            unavailableOverlayIds
+                                        } else {
+                                            emptySet()
+                                        },
+                                        onBack = { navigateBack() },
+                                        onAddImage = {
+                                            pendingImageSceneId = scene.id
+                                            overlayImageLauncher.launch(arrayOf("image/*"))
+                                        },
+                                        onAddText = { text, color ->
+                                            viewModel.addTextOverlay(scene.id, text, color)
+                                        },
+                                        onEditText = { overlayId, text, color ->
+                                            viewModel.updateTextOverlay(scene.id, overlayId, text, color)
+                                        },
+                                        onSetPosition = { overlayId, position ->
+                                            viewModel.setOverlayPosition(scene.id, overlayId, position)
+                                        },
+                                        onToggleVisibility = { overlayId ->
+                                            viewModel.toggleOverlayVisibility(scene.id, overlayId)
+                                        },
+                                        onMove = { overlayId, offset ->
+                                            viewModel.moveOverlay(scene.id, overlayId, offset)
+                                        },
+                                        onRemove = { overlayId -> removeOverlay(scene.id, overlayId) },
+                                    )
+                                }
+                            }
                             Screen.DESTINATIONS -> DestinationsScreen(
                                 destinations = destinations,
                                 onToggleDestination = viewModel::toggleDestination,
@@ -515,6 +612,7 @@ class MainActivity : ComponentActivity() {
                                 videoSettings = videoSettings,
                                 metadata = streamMetadata,
                                 destinations = destinations,
+                                scenes = scenes,
                                 onVideoSettingsChanged = viewModel::updateVideoSettings,
                                 onMetadataChanged = viewModel::updateStreamMetadata,
                                 onChoosePauseImage = { pauseImageLauncher.launch(arrayOf("image/*")) },
@@ -522,6 +620,7 @@ class MainActivity : ComponentActivity() {
                                 onNavigateDestinations = { navigateToConfiguration(Screen.DESTINATIONS) },
                                 onAddDestination = { navigateToConfiguration(Screen.ADD_DESTINATION) },
                                 onNavigateAccounts = { navigateToConfiguration(Screen.ACCOUNTS) },
+                                onNavigateScenes = { navigateToConfiguration(Screen.SCENES) },
                                 onConnectProvider = ::connectProvider,
                             )
                             Screen.ACCOUNTS -> AccountsScreen(
@@ -560,6 +659,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        ScreenCaptureService.instance?.overlayAvailabilityListener = null
         if (previewServiceBound) {
             unbindService(previewServiceConnection)
             previewServiceBound = false
@@ -583,6 +683,9 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_PENDING_CAMERA_SOURCE, pendingCameraSource?.name)
         outState.putBoolean(STATE_PENDING_LIVE_SCREEN_SWITCH, pendingLiveScreenSwitch)
+        outState.putString(STATE_PENDING_SOURCE_SCENE, pendingSourceSceneId)
+        outState.putString(STATE_PENDING_IMAGE_SCENE, pendingImageSceneId)
+        outState.putString(STATE_EDIT_SCENE, editSceneId)
         pendingLiveAudioSettings?.let { settings ->
             outState.putBooleanArray(
                 STATE_PENDING_LIVE_AUDIO,
@@ -595,6 +698,9 @@ class MainActivity : ComponentActivity() {
         pendingCameraSource = state.getString(STATE_PENDING_CAMERA_SOURCE)
             ?.let { name -> VideoSource.entries.firstOrNull { it.name == name } }
         pendingLiveScreenSwitch = state.getBoolean(STATE_PENDING_LIVE_SCREEN_SWITCH)
+        pendingSourceSceneId = state.getString(STATE_PENDING_SOURCE_SCENE)
+        pendingImageSceneId = state.getString(STATE_PENDING_IMAGE_SCENE)
+        editSceneId = state.getString(STATE_EDIT_SCENE)
         pendingLiveAudioSettings = state.getBooleanArray(STATE_PENDING_LIVE_AUDIO)
             ?.takeIf { it.size == 2 }
             ?.let { (microphone, systemAudio) ->
@@ -612,7 +718,8 @@ class MainActivity : ComponentActivity() {
     private fun navigateBack() {
         currentScreen = when (currentScreen) {
             Screen.ADD_DESTINATION, Screen.EDIT_DESTINATION -> Screen.DESTINATIONS
-            Screen.DESTINATIONS, Screen.ACCOUNTS -> Screen.SETTINGS
+            Screen.DESTINATIONS, Screen.ACCOUNTS, Screen.SCENES -> Screen.SETTINGS
+            Screen.SCENE_LAYERS -> Screen.SCENES
             Screen.ABOUT -> if (viewModel.destinationRepository.count() > 0 && previousRootScreen != Screen.ABOUT) {
                 previousRootScreen
             } else {
@@ -743,7 +850,22 @@ class MainActivity : ComponentActivity() {
         onVideoSourceRequested(target)
     }
 
-    private fun onVideoSourceRequested(source: VideoSource) {
+    /**
+     * Activates a scene. A scene whose source is already captured is selected
+     * directly; otherwise its source is requested like a source control, and the
+     * scene becomes active only once that source is in use.
+     */
+    private fun onSceneSelected(id: String) {
+        val scene = viewModel.scenes.value.find(id) ?: return
+        if (scene.id == viewModel.scenes.value.activeSceneId) return
+        if (scene.source == viewModel.videoSettings.value.source) {
+            viewModel.selectScene(id)
+        } else {
+            onVideoSourceRequested(scene.source, sceneId = id)
+        }
+    }
+
+    private fun onVideoSourceRequested(source: VideoSource, sceneId: String? = null) {
         if (viewModel.streamState.value == com.ogh.shared.domain.StreamState.PREPARING) return
         if (source.usesCamera) {
             if (!hasCamera(source)) {
@@ -754,14 +876,15 @@ class MainActivity : ComponentActivity() {
                 PackageManager.PERMISSION_GRANTED
             ) {
                 pendingCameraSource = source
+                pendingSourceSceneId = sceneId
                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                 return
             }
         }
-        applyRequestedVideoSource(source)
+        applyRequestedVideoSource(source, sceneId)
     }
 
-    private fun applyRequestedVideoSource(source: VideoSource) {
+    private fun applyRequestedVideoSource(source: VideoSource, sceneId: String? = null) {
         val state = viewModel.streamState.value
         if (state in setOf(
                 com.ogh.shared.domain.StreamState.STREAMING,
@@ -772,14 +895,19 @@ class MainActivity : ComponentActivity() {
                 ScreenCaptureService.instance?.hasMediaProjection() != true
             ) {
                 pendingLiveScreenSwitch = true
+                pendingSourceSceneId = sceneId
                 screenCaptureLauncher.launch(mediaProjectionManager.createScreenCaptureIntent())
             } else {
-                viewModel.switchLiveVideoSource(source)
+                viewModel.switchLiveVideoSource(source, sceneId = sceneId)
             }
             return
         }
 
-        viewModel.updateVideoSettings(viewModel.videoSettings.value.copy(source = source))
+        if (sceneId != null) {
+            viewModel.selectScene(sceneId)
+        } else {
+            viewModel.updateVideoSettings(viewModel.videoSettings.value.copy(source = source))
+        }
         if (source == VideoSource.SCREEN) ScreenCaptureService.instance?.clearPreview()
     }
 
@@ -1070,8 +1198,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun clearPauseImage() {
-        viewModel.videoSettings.value.pauseImageUri?.toUri()?.let(::releasePauseImagePermission)
+        val previous = viewModel.videoSettings.value.pauseImageUri
         viewModel.updateVideoSettings(viewModel.videoSettings.value.copy(pauseImageUri = null))
+        previous?.let(::releaseImageIfUnused)
+    }
+
+    private fun removeOverlay(sceneId: String, overlayId: String) {
+        val removed = viewModel.removeOverlay(sceneId, overlayId) ?: return
+        (removed.content as? OverlayContent.Image)?.let { releaseImageIfUnused(it.uri) }
+    }
+
+    /** Deletes a scene and gives up read access to images no other scene or the pause image uses. */
+    private fun deleteScene(id: String): String? {
+        val images = viewModel.scenes.value.find(id)?.overlays.orEmpty()
+            .mapNotNull { (it.content as? OverlayContent.Image)?.uri }
+        val error = viewModel.deleteScene(id)
+        if (error == null) images.forEach(::releaseImageIfUnused)
+        return error
+    }
+
+    /** Images are shared by URI between scenes and the pause image; access goes with the last user. */
+    private fun releaseImageIfUnused(uri: String) {
+        if (uri == viewModel.videoSettings.value.pauseImageUri || viewModel.isImageUsedByScenes(uri)) return
+        releasePauseImagePermission(uri.toUri())
     }
 
     private fun openExternalUrl(url: String) {
@@ -1120,6 +1269,9 @@ class MainActivity : ComponentActivity() {
         const val STATE_PENDING_CAMERA_SOURCE = "pending_camera_source"
         const val STATE_PENDING_LIVE_SCREEN_SWITCH = "pending_live_screen_switch"
         const val STATE_PENDING_LIVE_AUDIO = "pending_live_audio"
+        const val STATE_PENDING_SOURCE_SCENE = "pending_source_scene"
+        const val STATE_PENDING_IMAGE_SCENE = "pending_image_scene"
+        const val STATE_EDIT_SCENE = "edit_scene"
     }
 }
 

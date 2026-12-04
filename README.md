@@ -39,7 +39,10 @@ continuous flow. It is pronounced approximately “ohg.”
   stream or stream key while they travel across the network.
 - **Hide Video** without ending the broadcast or its audio: Ogh shows its logo
   or a selected local image until video is shown again.
-- Persistent video, audio, pause-image, and stream-metadata settings.
+- Scenes: named, reusable setups that each keep their own source and up to
+  five image or text layers drawn into the stream, switchable from Preview
+  before or during a broadcast.
+- Persistent video, audio, pause-image, scene, and stream-metadata settings.
 - Dropdown presets from 360p through 2160p, 15–60 fps, and 0.8–35 Mbps.
 - Android Keystore encryption for OAuth tokens and manual stream keys.
 - Foreground streaming with explicit Android capture indicators.
@@ -78,14 +81,17 @@ provide an application client secret.
 3. Open Preview, choose **Screen** or **Camera**, select **Microphone** and/or
    **System Audio**, then tap **Go Live** and grant the permissions Android
    requests.
-4. While live, use **Screen**, **Camera**/**Flip Camera**, **Hide Video**/**Show
-   Video**, or **Stop**. Preview lists the enabled destinations above the stream
+4. Optionally open **Settings → Scenes** to add scenes and give each one image
+   or text layers from its **Layers** menu. With more than one scene, Preview
+   shows a row of scene chips for switching.
+5. While live, use the scene chips, **Screen**, **Camera**/**Flip Camera**,
+   **Hide Video**/**Show Video**, or **Stop**. Preview lists the enabled destinations above the stream
    controls, and **Stop** asks for confirmation before ending the broadcast.
 
 The Settings hierarchy is hidden from preparation until the session stops.
 Accounts, destinations, metadata, encoders, pre-live audio selections, and
-pause-image settings do not change mid-session; only the dedicated full-frame
-source controls remain available.
+pause-image settings, scenes, and layers do not change mid-session; only the
+dedicated full-frame source controls and scene selection remain available.
 
 When Screen is live, Preview shows the captured feed normally; selecting Ogh's
 own window can therefore produce the familiar recursive screen-share view.

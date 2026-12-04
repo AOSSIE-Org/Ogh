@@ -52,6 +52,7 @@ import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.LatencyMode
 import com.ogh.shared.domain.PrivacyStatus
 import com.ogh.shared.domain.Resolution
+import com.ogh.shared.domain.SceneCollection
 import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.StreamingProvider
 import com.ogh.shared.domain.VideoSettings
@@ -76,6 +77,7 @@ fun SettingsScreen(
     videoSettings: VideoSettings,
     metadata: StreamMetadata,
     destinations: List<Destination>,
+    scenes: SceneCollection,
     onVideoSettingsChanged: (VideoSettings) -> Unit,
     onMetadataChanged: (StreamMetadata) -> Unit,
     onChoosePauseImage: () -> Unit,
@@ -83,6 +85,7 @@ fun SettingsScreen(
     onNavigateDestinations: () -> Unit,
     onAddDestination: () -> Unit,
     onNavigateAccounts: () -> Unit,
+    onNavigateScenes: () -> Unit,
     onConnectProvider: (StreamingProvider) -> Unit,
 ) {
     val hasDestinations = destinations.isNotEmpty()
@@ -129,7 +132,9 @@ fun SettingsScreen(
             NavigationCard(
                 destinationCount = destinations.size,
                 enabledDestinationCount = enabledDestinations,
+                scenes = scenes,
                 onNavigateAccounts = onNavigateAccounts,
+                onNavigateScenes = onNavigateScenes,
                 onNavigateDestinations = if (hasDestinations) {
                     onNavigateDestinations
                 } else {
@@ -313,7 +318,9 @@ private fun ConnectPlatformsCard(
 private fun NavigationCard(
     destinationCount: Int,
     enabledDestinationCount: Int,
+    scenes: SceneCollection,
     onNavigateAccounts: () -> Unit,
+    onNavigateScenes: () -> Unit,
     onNavigateDestinations: () -> Unit,
 ) {
     Card(
@@ -336,7 +343,19 @@ private fun NavigationCard(
             },
             onClick = onNavigateDestinations,
         )
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), 0.5.dp, OghColors.Outline)
+        SettingsNavigationRow(
+            label = "Scenes",
+            subtitle = sceneSummary(scenes),
+            onClick = onNavigateScenes,
+        )
     }
+}
+
+/** "Main" for a single scene, otherwise the active scene and the count. */
+internal fun sceneSummary(scenes: SceneCollection): String {
+    val count = scenes.scenes.size
+    return if (count == 1) scenes.active.name else "${scenes.active.name} · $count scenes"
 }
 
 @Composable
