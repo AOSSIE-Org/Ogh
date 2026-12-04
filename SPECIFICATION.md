@@ -499,7 +499,9 @@ binds them, and returns the ingestion address plus stream name as one in-memory
 endpoint. API tokens use the Authorization header, not query parameters.
 
 Disconnect posts the token in the form body to
-`https://oauth2.googleapis.com/revoke`, then removes the local record.
+`https://oauth2.googleapis.com/revoke`, then removes the local record. An
+HTTP 400 `invalid_token` answer means the grant is already expired or revoked,
+so the local record is removed as well. Other failures keep the account.
 Error messages do not disclose provider response bodies. From a failed
 response Ogh reads only Google's machine-readable `error.errors[0].reason`,
 accepted when it is 1–64 ASCII letters. Known reasons map to actionable
@@ -530,6 +532,10 @@ slow-down, denial, and expiry responses. It resolves the authenticated user and
 private stream key through Helix immediately before a session, forming the
 Twitch RTMP endpoint only in memory. Refresh and revocation use client ID plus
 the user's token and no secret.
+Disconnect revokes the access token. If Twitch answers that it is already
+invalid, Ogh renews it, saves the rotated pair and revokes the new token; if the
+refresh token is invalid too, only the local record is removed. Other failures
+keep the account.
 
 ## 8. Data model and persistence
 

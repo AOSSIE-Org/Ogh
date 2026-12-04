@@ -9,6 +9,7 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 
 class TwitchDeviceAuthClientTest {
@@ -113,6 +114,59 @@ class TwitchDeviceAuthClientTest {
         assertEquals("client_id=public-client&token=access-token", body)
         assertFalse("client_secret" in body)
     }
+
+    @Test
+    fun revokeAccount_renewsAnExpiredAccessTokenSoTheGrantIsStillRevoked() {
+        server.enqueue(invalidAccessToken())
+        server.enqueue(
+            jsonResponse("""{"access_token":"new-access","refresh_token":"new-refresh","expires_in":14400}"""),
+        )
+        server.enqueue(MockResponse().setResponseCode(200))
+        val saved = mutableListOf<ProviderAccount>()
+
+        client.revokeAccount("public-client", twitchAccount(), saved::add)
+
+        assertEquals(listOf("new-refresh"), saved.map { it.refreshToken })
+        assertEquals("/revoke", server.takeRequest().path)
+        assertEquals("/token", server.takeRequest().path)
+        assertEquals("client_id=public-client&token=new-access", server.takeRequest().body.readUtf8())
+    }
+
+    @Test
+    fun revokeAccount_succeedsWhenTwitchAlreadyDroppedTheWholeGrant() {
+        server.enqueue(invalidAccessToken())
+        server.enqueue(
+            MockResponse().setResponseCode(400)
+                .setBody("""{"status":400,"message":"Invalid refresh token"}"""),
+        )
+
+        client.revokeAccount("public-client", twitchAccount()) { error("Nothing to save") }
+
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun revokeAccount_keepsTheAccountWhenTwitchIsUnavailable() {
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        assertFailsWith<TwitchAuthException> {
+            client.revokeAccount("public-client", twitchAccount()) { error("Nothing to save") }
+        }
+    }
+
+    @Test
+    fun revokeAccount_keepsTheAccountWhenRenewingFailsForAnotherReason() {
+        server.enqueue(invalidAccessToken())
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        assertFailsWith<TwitchAuthException> {
+            client.revokeAccount("public-client", twitchAccount()) { error("Nothing to save") }
+        }
+    }
+
+    private fun invalidAccessToken(): MockResponse = MockResponse()
+        .setResponseCode(400)
+        .setBody("""{"status":400,"message":"Invalid token"}""")
 
     private fun twitchAccount() = ProviderAccount(
         provider = StreamingProvider.TWITCH,
