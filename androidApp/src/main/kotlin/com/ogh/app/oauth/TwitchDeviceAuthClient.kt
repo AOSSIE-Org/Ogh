@@ -79,9 +79,9 @@ class TwitchDeviceAuthClient(
     ) {
         require(account.provider == StreamingProvider.TWITCH) { "A Twitch account is required" }
         if (revoke(clientId, account.accessToken)) return
-        if (account.refreshToken == null) return
+        val refreshToken = account.refreshToken ?: return
 
-        val result = requestRefresh(clientId, account.refreshToken)
+        val result = requestRefresh(clientId, refreshToken)
         if (result.isRejected("Invalid refresh token")) return
         val refreshed = refreshedAccount(account, result)
         saveRefreshed(refreshed)
