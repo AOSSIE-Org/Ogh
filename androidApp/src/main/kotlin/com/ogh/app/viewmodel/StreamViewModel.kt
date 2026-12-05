@@ -23,6 +23,7 @@ import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
 import com.ogh.shared.validation.RtmpValidator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -170,10 +171,9 @@ class StreamViewModel(
                 if (_streamState.value.locksConfiguration) return@withLock
                 val current = destinationRepository.getById(id) ?: return@withLock
                 val enabled = !current.enabled
-                if (!enabled) destinationRepository.updateDestination(current.copy(enabled = false))
                 try {
                     store.setEnabled(provider, enabled)
-                    if (enabled) destinationRepository.updateDestination(current.copy(enabled = true))
+                    destinationRepository.updateDestination(current.copy(enabled = enabled))
                 } catch (_: IOException) {
                     _statusMessage.value = "Could not save the ${provider.displayName} destination setting."
                 }
@@ -201,15 +201,36 @@ class StreamViewModel(
         }
     }
 
-    /** Removes the destination and its saved choice after an account is disconnected. */
-    suspend fun removeProviderDestination(provider: StreamingProvider) = providerPreferenceLock.withLock {
-        if (_streamState.value.locksConfiguration) return@withLock
-        destinationRepository.removeProviderDestination(provider)
+    /** Clears the saved choice before disconnecting so a failed cleanup can be retried. */
+    suspend fun removeProviderDestination(
+        provider: StreamingProvider,
+        disconnect: suspend () -> Boolean = { true },
+    ): Boolean = providerPreferenceLock.withLock {
+        if (_streamState.value.locksConfiguration) return@withLock false
+        val store = providerSettings
+        val previousEnabled: Boolean?
         try {
-            providerSettings?.clearEnabled(provider)
+            previousEnabled = store?.loadEnabled()?.get(provider)
+            store?.clearEnabled(provider)
         } catch (_: IOException) {
             _statusMessage.value = "Could not clear the ${provider.displayName} destination setting."
+            return@withLock false
         }
+        var disconnected = false
+        try {
+            disconnected = disconnect()
+        } finally {
+            if (!disconnected && previousEnabled != null) {
+                try {
+                    withContext(NonCancellable) { store.setEnabled(provider, previousEnabled) }
+                } catch (_: IOException) {
+                    _statusMessage.value = "Could not restore the ${provider.displayName} destination setting."
+                }
+            }
+        }
+        if (!disconnected) return@withLock false
+        destinationRepository.removeProviderDestination(provider)
+        true
     }
 
     private suspend fun loadProviderDestinationStates(): Map<StreamingProvider, Boolean> =

@@ -175,6 +175,48 @@ class StreamViewModelTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun providerChoices_disableAndDisconnectFailuresAreRetryable() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val store = FakeProviderSettings()
+            val vm = StreamViewModel(providerSettings = store)
+            val youtube = StreamingProvider.YOUTUBE
+            val twitch = StreamingProvider.TWITCH
+            store.setEnabled(twitch, false)
+            vm.restoreDestinations(emptyList()) { setOf(youtube, twitch) }
+            val destination = vm.destinationRepository.destinations.value.single { it.type == DestinationType.YOUTUBE_OAUTH }
+
+            store.failWrites = true
+            vm.toggleDestination(destination.id)
+            runCurrent()
+            assertTrue(vm.destinationRepository.getById(destination.id)!!.enabled)
+            assertTrue(store.loadEnabled().getValue(youtube))
+            assertTrue(vm.statusMessage.value.orEmpty().contains("Could not save"))
+
+            var disconnectCalls = 0
+            val disconnect: suspend () -> Boolean = { disconnectCalls++; true }
+            assertFalse(vm.removeProviderDestination(youtube, disconnect))
+            assertEquals(0, disconnectCalls)
+            assertTrue(vm.destinationRepository.getById(destination.id)!!.enabled)
+            assertTrue(vm.statusMessage.value.orEmpty().contains("Could not clear"))
+
+            store.failWrites = false
+            vm.toggleDestination(destination.id)
+            runCurrent()
+            assertFalse(vm.removeProviderDestination(youtube) { false })
+            assertFalse(store.loadEnabled().getValue(youtube))
+            assertFalse(vm.destinationRepository.getById(destination.id)!!.enabled)
+            assertTrue(vm.removeProviderDestination(youtube, disconnect))
+            assertEquals(1, disconnectCalls)
+            assertEquals(DestinationType.TWITCH_OAUTH, vm.destinationRepository.destinations.value.single().type)
+            assertFalse(store.loadEnabled().getValue(twitch))
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun providerChoices_readOrEnableWriteFailureKeepsProviderOff() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
@@ -527,6 +569,7 @@ private class DelayedFirstSaveStore : AppSettingsStore {
 }
 
 private class FakeProviderSettings(private val fail: Boolean = false) : ProviderDestinationSettings {
+    var failWrites = false
     private val enabled = mutableMapOf<StreamingProvider, Boolean>()
 
     override suspend fun loadEnabled(): Map<StreamingProvider, Boolean> {
@@ -535,11 +578,12 @@ private class FakeProviderSettings(private val fail: Boolean = false) : Provider
     }
 
     override suspend fun setEnabled(provider: StreamingProvider, enabled: Boolean) {
-        if (fail) throw IOException("Test write error")
+        if (fail || failWrites) throw IOException("Test write error")
         this.enabled[provider] = enabled
     }
 
     override suspend fun clearEnabled(provider: StreamingProvider) {
+        if (failWrites) throw IOException("Test clear error")
         enabled.remove(provider)
     }
 }

@@ -849,39 +849,43 @@ class MainActivity : ComponentActivity() {
 
     private fun disconnectProvider(provider: StreamingProvider) {
         lifecycleScope.launch {
-            val account = tokenManager.getAccount(provider) ?: return@launch
-            if (provider == StreamingProvider.YOUTUBE) {
-                val token = account.refreshToken ?: account.accessToken
-                val revoked = runCatching {
-                    withContext(Dispatchers.IO) { googleTokenRevoker.revoke(token) }
-                }
-                if (revoked.isFailure) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Could not revoke YouTube access. Check your connection and try again.",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                    return@launch
-                }
-            } else if (provider == StreamingProvider.TWITCH) {
-                val clientId = OAuthConfig.getClientId(provider, this@MainActivity)
-                    ?: error("Configure the Twitch client ID")
-                val revoked = runCatching {
-                    withContext(Dispatchers.IO) {
-                        twitchAuthClient.revoke(clientId, account.accessToken)
+            if (tokenManager.getAccount(provider) == null) return@launch
+            val disconnected = viewModel.removeProviderDestination(provider) {
+                val account = tokenManager.getAccount(provider) ?: return@removeProviderDestination false
+                if (provider == StreamingProvider.YOUTUBE) {
+                    val token = account.refreshToken ?: account.accessToken
+                    val revoked = runCatching {
+                        withContext(Dispatchers.IO) { googleTokenRevoker.revoke(token) }
+                    }
+                    if (revoked.isFailure) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Could not revoke YouTube access. Check your connection and try again.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        return@removeProviderDestination false
+                    }
+                } else if (provider == StreamingProvider.TWITCH) {
+                    val clientId = OAuthConfig.getClientId(provider, this@MainActivity)
+                        ?: error("Configure the Twitch client ID")
+                    val revoked = runCatching {
+                        withContext(Dispatchers.IO) {
+                            twitchAuthClient.revoke(clientId, account.accessToken)
+                        }
+                    }
+                    if (revoked.isFailure) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Could not revoke Twitch access. Check your connection and try again.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        return@removeProviderDestination false
                     }
                 }
-                if (revoked.isFailure) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Could not revoke Twitch access. Check your connection and try again.",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                    return@launch
-                }
+                oauthManager.disconnect(provider)
+                true
             }
-            oauthManager.disconnect(provider)
-            viewModel.removeProviderDestination(provider)
+            if (!disconnected) return@launch
             Toast.makeText(
                 this@MainActivity,
                 "Disconnected from ${provider.displayName}",
