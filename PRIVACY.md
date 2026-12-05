@@ -37,9 +37,10 @@ credentials are stored only on the user's device. Sensitive values are
 encrypted with AES-256-GCM using a non-exportable key in Android Keystore. Ogh
 does not place tokens or stream keys in diagnostics or application logs.
 
-Video, audio, and stream-metadata preferences are stored in private Android
-DataStore files. If the user chooses a custom pause image, Ogh stores a
-persistent read-only document URI so it can display that image during a stream.
+Video, audio, stream metadata, and the on/off preference for each connected
+provider destination are stored in private Android DataStore files. If the user
+chooses a custom pause image, Ogh stores a persistent read-only document URI
+so it can display that image during a stream.
 The image remains with the user's document provider; Ogh does not copy or upload
 it. Choosing the default logo releases Ogh's retained URI permission.
 
@@ -54,8 +55,8 @@ is retained until the user disconnects that provider, clears Ogh's application
 data, or uninstalls Ogh.
 
 Disconnecting a provider requests revocation and then deletes Ogh's local
-tokens and account information. YouTube users can also
-revoke access from their
+tokens, account information, and the saved destination switch choice. YouTube
+users can also revoke access from their
 [Google Account connections page](https://myaccount.google.com/connections).
 
 ## User choices

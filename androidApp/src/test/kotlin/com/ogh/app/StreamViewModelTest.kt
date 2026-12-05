@@ -1,6 +1,7 @@
 package org.aossie.ogh
 
 import org.aossie.ogh.data.AppSettingsStore
+import org.aossie.ogh.data.ProviderDestinationSettings
 import org.aossie.ogh.viewmodel.StreamViewModel
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
@@ -21,6 +22,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import java.io.IOException
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -105,6 +107,134 @@ class StreamViewModelTest {
         assertTrue(vm.destinationRepository.getById(id)!!.enabled)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun providerChoices_surviveRestartAndRecreationAndExcludeDisabledEndpoints() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val store = FakeProviderSettings()
+            val providers = setOf(StreamingProvider.YOUTUBE, StreamingProvider.TWITCH)
+            val initial = StreamViewModel(providerSettings = store)
+            initial.addDestination("Manual", "rtmps://example.com/live", "fake-key")
+            val manual = initial.destinationRepository.destinations.value.single()
+            initial.restoreDestinations(listOf(manual)) { providers }
+            val youtube = initial.destinationRepository.destinations.value.single { it.type == DestinationType.YOUTUBE_OAUTH }
+            initial.toggleDestination(youtube.id)
+            runCurrent()
+            initial.restoreDestinations(listOf(manual)) { providers }
+            assertFalse(initial.destinationRepository.getById(youtube.id)!!.enabled)
+
+            val restarted = StreamViewModel(providerSettings = store)
+            restarted.restoreDestinations(listOf(manual)) { providers }
+            restarted.setProviderEndpoints(
+                mapOf(
+                    DestinationType.YOUTUBE_OAUTH to "rtmps://youtube.example/live/fake",
+                    DestinationType.TWITCH_OAUTH to "rtmps://twitch.example/live/fake",
+                ),
+            )
+            assertEquals(
+                listOf("rtmps://example.com/live/fake-key", "rtmps://twitch.example/live/fake"),
+                restarted.enabledStreamEndpoints(),
+            )
+            restarted.toggleDestination(youtube.id)
+            runCurrent()
+
+            val reenabled = StreamViewModel(providerSettings = store)
+            reenabled.restoreDestinations(listOf(manual)) { providers }
+            assertTrue(reenabled.destinationRepository.getById(youtube.id)!!.enabled)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun providerChoices_disconnectResetsOnlyThatProvider() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val store = FakeProviderSettings()
+            val vm = StreamViewModel(providerSettings = store)
+            val youtube = StreamingProvider.YOUTUBE
+            val twitch = StreamingProvider.TWITCH
+            vm.restoreDestinations(emptyList()) { setOf(youtube, twitch) }
+            vm.destinationRepository.destinations.value.forEach { vm.toggleDestination(it.id) }
+            runCurrent()
+
+            vm.removeProviderDestination(twitch)
+            vm.restoreDestinations(emptyList()) { setOf(youtube) }
+            assertEquals(listOf(DestinationType.YOUTUBE_OAUTH), vm.destinationRepository.destinations.value.map { it.type })
+            vm.addProviderDestination(twitch)
+            assertEquals(
+                listOf(DestinationType.TWITCH_OAUTH),
+                vm.destinationRepository.getEnabledDestinations().map { it.type },
+            )
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun providerChoices_disableAndDisconnectFailuresAreRetryable() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val store = FakeProviderSettings()
+            val vm = StreamViewModel(providerSettings = store)
+            val youtube = StreamingProvider.YOUTUBE
+            val twitch = StreamingProvider.TWITCH
+            store.setEnabled(twitch, false)
+            vm.restoreDestinations(emptyList()) { setOf(youtube, twitch) }
+            val destination = vm.destinationRepository.destinations.value.single { it.type == DestinationType.YOUTUBE_OAUTH }
+
+            store.failWrites = true
+            vm.toggleDestination(destination.id)
+            runCurrent()
+            assertTrue(vm.destinationRepository.getById(destination.id)!!.enabled)
+            assertTrue(store.loadEnabled().getValue(youtube))
+            assertTrue(vm.statusMessage.value.orEmpty().contains("Could not save"))
+
+            var disconnectCalls = 0
+            val disconnect: suspend () -> Boolean = { disconnectCalls++; true }
+            assertFalse(vm.removeProviderDestination(youtube, disconnect))
+            assertEquals(0, disconnectCalls)
+            assertTrue(vm.destinationRepository.getById(destination.id)!!.enabled)
+            assertTrue(vm.statusMessage.value.orEmpty().contains("Could not clear"))
+
+            store.failWrites = false
+            vm.toggleDestination(destination.id)
+            runCurrent()
+            assertFalse(vm.removeProviderDestination(youtube) { false })
+            assertFalse(store.loadEnabled().getValue(youtube))
+            assertFalse(vm.destinationRepository.getById(destination.id)!!.enabled)
+            assertTrue(vm.removeProviderDestination(youtube, disconnect))
+            assertEquals(1, disconnectCalls)
+            assertEquals(DestinationType.TWITCH_OAUTH, vm.destinationRepository.destinations.value.single().type)
+            assertFalse(store.loadEnabled().getValue(twitch))
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun providerChoices_readOrEnableWriteFailureKeepsProviderOff() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val store = FakeProviderSettings(fail = true)
+            val vm = StreamViewModel(providerSettings = store)
+            vm.restoreDestinations(emptyList()) { setOf(StreamingProvider.YOUTUBE) }
+            val destination = vm.destinationRepository.destinations.value.single()
+            assertFalse(destination.enabled)
+
+            vm.toggleDestination(destination.id)
+            runCurrent()
+            assertFalse(vm.destinationRepository.destinations.value.single().enabled)
+            assertTrue(vm.statusMessage.value.startsWith("Could not save"))
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     // --- Streaming Validation ---
 
     @Test
@@ -130,7 +260,7 @@ class StreamViewModelTest {
     }
 
     @Test
-    fun enabledManualDestinations_returnsEveryEnabledManualTarget() {
+    fun enabledManualDestinations_returnsEveryEnabledManualTarget() = runTest {
         val vm = StreamViewModel()
         vm.addDestination("Primary", "rtmp://one.example/live", "key1")
         vm.addDestination("Backup", "rtmps://two.example/live", "key2")
@@ -145,7 +275,7 @@ class StreamViewModelTest {
     }
 
     @Test
-    fun enabledStreamEndpoints_combinesManualAndResolvedProviderTargets() {
+    fun enabledStreamEndpoints_combinesManualAndResolvedProviderTargets() = runTest {
         val vm = StreamViewModel()
         vm.addDestination("Manual", "rtmp://one.example/live", "key1")
         vm.addProviderDestination(StreamingProvider.TWITCH)
@@ -163,7 +293,7 @@ class StreamViewModelTest {
     }
 
     @Test
-    fun enabledStreamEndpoints_excludesDisabledProviderTarget() {
+    fun enabledStreamEndpoints_excludesDisabledProviderTarget() = runTest {
         val vm = StreamViewModel()
         vm.addProviderDestination(StreamingProvider.TWITCH)
         val twitch = vm.destinationRepository.destinations.value.single()
@@ -176,7 +306,7 @@ class StreamViewModelTest {
     }
 
     @Test
-    fun preparingSession_rejectsDestinationAndSettingsChanges() {
+    fun preparingSession_rejectsDestinationAndSettingsChanges() = runTest {
         val vm = StreamViewModel()
         vm.addDestination("Primary", "rtmps://example.com/live", "key")
         val destination = vm.destinationRepository.destinations.value.single()
@@ -397,7 +527,7 @@ class StreamViewModelTest {
     }
 
     @Test
-    fun providerAccount_hasExactlyOneToggleableDestination() {
+    fun providerAccount_hasExactlyOneToggleableDestination() = runTest {
         val vm = StreamViewModel()
 
         vm.addProviderDestination(StreamingProvider.YOUTUBE)
@@ -410,7 +540,7 @@ class StreamViewModelTest {
     }
 
     @Test
-    fun disconnectProvider_removesItsDestinationOnly() {
+    fun disconnectProvider_removesItsDestinationOnly() = runTest {
         val vm = StreamViewModel()
         vm.addProviderDestination(StreamingProvider.YOUTUBE)
         vm.addProviderDestination(StreamingProvider.TWITCH)
@@ -435,5 +565,25 @@ private class DelayedFirstSaveStore : AppSettingsStore {
         saveCount += 1
         if (saveCount == 1) delay(100)
         persisted = settings
+    }
+}
+
+private class FakeProviderSettings(private val fail: Boolean = false) : ProviderDestinationSettings {
+    var failWrites = false
+    private val enabled = mutableMapOf<StreamingProvider, Boolean>()
+
+    override suspend fun loadEnabled(): Map<StreamingProvider, Boolean> {
+        if (fail) throw IOException("Test read error")
+        return StreamingProvider.entries.associateWith { enabled[it] ?: true }
+    }
+
+    override suspend fun setEnabled(provider: StreamingProvider, enabled: Boolean) {
+        if (fail || failWrites) throw IOException("Test write error")
+        this.enabled[provider] = enabled
+    }
+
+    override suspend fun clearEnabled(provider: StreamingProvider) {
+        if (failWrites) throw IOException("Test clear error")
+        enabled.remove(provider)
     }
 }

@@ -24,6 +24,9 @@ Notable user-visible changes are recorded here. The format follows
 
 ### Changed
 
+- YouTube and Twitch destination switches keep their selected on/off state
+  after closing or recreating the app.
+
 - Fixed **Stop** crashing the app when two or more destinations were enabled:
   a destination's late disconnect from the stopped session no longer reaches
   the next session.
