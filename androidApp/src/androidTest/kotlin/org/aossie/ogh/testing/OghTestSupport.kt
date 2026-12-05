@@ -141,8 +141,10 @@ internal class OghDeviceDriver {
 
     /** Removes seeded test destinations and resets settings to defaults after a test run. */
     fun clearTestData() {
-        runCatching { SecureDestinationStorage(targetContext).save(emptyList()) }
-        runCatching { runBlocking { SettingsRepository(targetContext).save(AppSettings()) } }
+        val errors = mutableListOf<Throwable>()
+        runCatching { SecureDestinationStorage(targetContext).save(emptyList()) }.onFailure(errors::add)
+        runCatching { runBlocking { SettingsRepository(targetContext).save(AppSettings()) } }.onFailure(errors::add)
+        MultipleFailureException.assertEmpty(errors)
     }
 
     fun launchMainActivity(): ActivityScenario<MainActivity> =
@@ -254,8 +256,10 @@ internal class OghDeviceDriver {
     }
 
     fun stopStreamingService() {
-        runCatching { instrumentation.runOnMainSync { ScreenCaptureService.instance?.finishSession() } }
-        runCatching { targetContext.stopService(Intent(targetContext, ScreenCaptureService::class.java)) }
+        val errors = mutableListOf<Throwable>()
+        runCatching { instrumentation.runOnMainSync { ScreenCaptureService.instance?.finishSession() } }.onFailure(errors::add)
+        runCatching { targetContext.stopService(Intent(targetContext, ScreenCaptureService::class.java)) }.onFailure(errors::add)
+        MultipleFailureException.assertEmpty(errors)
     }
 
     private fun readRotationState(): RotationState = RotationState(
