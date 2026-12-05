@@ -586,6 +586,7 @@ also requests revocation.
 .
 ├── androidApp/
 │   ├── build.gradle.kts
+│   ├── src/androidTest/        # instrumented end-to-end RTMP and lifecycle tests
 │   └── src/main/
 │       ├── AndroidManifest.xml
 │       ├── kotlin/com/ogh/app/
@@ -667,6 +668,21 @@ permission predicates, settings and destination codecs, OAuth configuration,
 Twitch device/refresh/revoke flows, YouTube requests/parsing, and Google
 revocation using MockWebServer.
 
+Android instrumentation tests run against a local loopback RTMP sink
+(`LocalRtmpSink`) on a disposable phone-profile emulator or dedicated test
+installation (tests overwrite app settings, replace manual destinations, and
+clear provider accounts; the portrait-lock check targets displays under
+`sw600dp`). They run locally via `nix develop`:
+
+```bash
+nix develop --command bash -lc './gradlew :androidApp:connectedDebugAndroidTest'
+```
+
+They also run in CI on the API 35 emulator job after the Maestro suite. They
+verify multi-destination H.264 fan-out and clean teardown, Activity recreation
+with a live system capture-consent dialog or after stopping a session without
+auto-starting, and portrait orientation lock under system landscape rotation.
+
 The Maestro suite runs in this order:
 
 1. initial Settings setup, Preview controls, navigation, and settings/process-death persistence;
@@ -679,9 +695,10 @@ configuration errors. They do not complete real account consent. Provider
 consent, token refresh against production, real camera/audio capture, and a
 public broadcast require dedicated accounts and suitable devices.
 
-CI runs unit tests, lint, one debug assembly, and an API 35 emulator-backed
-Maestro job. The emulator job depends on the build job and downloads that exact
-APK rather than compiling a second copy. It uploads the tested APK and Maestro
+CI runs unit tests, lint, debug and androidTest assemblies, and an API 35
+emulator-backed job running Maestro followed by the Android instrumentation
+tests. The emulator job depends on the build job and downloads those exact APKs
+rather than compiling a second copy. It uploads the tested APKs and Maestro
 diagnostics as workflow artifacts.
 
 A semantic-version tag push or a manually dispatched GitHub **Release** workflow
