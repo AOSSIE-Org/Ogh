@@ -34,19 +34,32 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses || true
 
-      - name: Test, lint, and build Android APK
+      - name: Test, lint, and build Android and desktop apps
         run: >-
           ./gradlew
           :shared:jvmTest
           :androidApp:testDebugUnitTest
           :androidApp:lintDebug
           :androidApp:assembleDebug
+          :desktopApp:test
+          :desktopApp:createDistributable
+
+      - name: Smoke-test desktop distributable
+        run: ./desktopApp/build/compose/binaries/main/app/Ogh/bin/Ogh --smoke-test
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v7
         with:
           name: ogh-debug-apk
           path: androidApp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Desktop Distributable Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ogh-desktop-linux
+          path: desktopApp/build/compose/binaries/main/app/Ogh
+          retention-days: 7
           if-no-files-found: error
 
   maestro:

@@ -6,6 +6,16 @@ plugins {
 }
 
 kotlin {
+    @OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
+    applyDefaultHierarchyTemplate {
+        common {
+            group("jvmCommon") {
+                withJvm()
+                withCompilations { it.target.name == "android" }
+            }
+        }
+    }
+
     android {
         namespace = "com.ogh.shared"
         compileSdk = (findProperty("android.compileSdk") as String).toInt()
@@ -28,6 +38,16 @@ kotlin {
                 implementation("org.jetbrains.compose.foundation:foundation:1.11.1")
                 implementation("org.jetbrains.compose.animation:animation:1.11.1")
                 implementation("org.jetbrains.compose.material3:material3:1.11.0-alpha07")
+            }
+        }
+        val jvmCommonMain by getting {
+            dependencies {
+                compileOnly("org.json:json:20260522")
+            }
+        }
+        val jvmMain by getting {
+            dependencies {
+                implementation("org.json:json:20260522")
             }
         }
         val commonTest by getting {

@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.LatencyMode
+import com.ogh.shared.domain.PlatformCapabilities
 import com.ogh.shared.domain.PrivacyStatus
 import com.ogh.shared.domain.Resolution
 import com.ogh.shared.domain.StreamMetadata
@@ -84,6 +85,7 @@ fun SettingsScreen(
     onAddDestination: () -> Unit,
     onNavigateAccounts: () -> Unit,
     onConnectProvider: (StreamingProvider) -> Unit,
+    capabilities: PlatformCapabilities = PlatformCapabilities(),
 ) {
     val hasDestinations = destinations.isNotEmpty()
     val enabledDestinations = destinations.count(Destination::enabled)
@@ -114,6 +116,23 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (!capabilities.secureStorageAvailable) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = OghColors.Warning.copy(alpha = 0.14f),
+                    ),
+                ) {
+                    Text(
+                        text = "OS credential storage is unavailable. Manual stream keys and account tokens stay in memory only and are not saved to disk.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OghColors.Warning,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+            }
+
             if (hasDestinations) {
                 StreamDetailsCard(
                     metadata = metadata,
@@ -121,6 +140,7 @@ fun SettingsScreen(
                 )
             } else {
                 ConnectPlatformsCard(
+                    capabilities = capabilities,
                     onConnectProvider = onConnectProvider,
                     onAddDestination = onAddDestination,
                 )
@@ -150,22 +170,26 @@ fun SettingsScreen(
                     current = videoSettings.bitrate,
                     onChanged = { onVideoSettingsChanged(videoSettings.copy(bitrate = it)) },
                 )
-                ToggleSetting(
-                    label = "Lock Orientation",
-                    description = "Keep the app in portrait",
-                    checked = videoSettings.lockOrientation,
-                    onChanged = {
-                        onVideoSettingsChanged(videoSettings.copy(lockOrientation = it))
-                    },
-                )
-                ToggleSetting(
-                    label = "Keep Screen Awake",
-                    description = "Prevent the display from sleeping during a stream",
-                    checked = videoSettings.keepScreenAwake,
-                    onChanged = {
-                        onVideoSettingsChanged(videoSettings.copy(keepScreenAwake = it))
-                    },
-                )
+                if (capabilities.supportsOrientationLock) {
+                    ToggleSetting(
+                        label = "Lock Orientation",
+                        description = "Keep the app in portrait",
+                        checked = videoSettings.lockOrientation,
+                        onChanged = {
+                            onVideoSettingsChanged(videoSettings.copy(lockOrientation = it))
+                        },
+                    )
+                }
+                if (capabilities.supportsKeepScreenAwake) {
+                    ToggleSetting(
+                        label = "Keep Screen Awake",
+                        description = "Prevent the display from sleeping during a stream",
+                        checked = videoSettings.keepScreenAwake,
+                        onChanged = {
+                            onVideoSettingsChanged(videoSettings.copy(keepScreenAwake = it))
+                        },
+                    )
+                }
                 HorizontalDivider(color = OghColors.Outline)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Pause image", style = MaterialTheme.typography.bodyMedium)
@@ -179,7 +203,10 @@ fun SettingsScreen(
                         color = OghColors.OnSurfaceMuted,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onChoosePauseImage) {
+                        OutlinedButton(
+                            onClick = onChoosePauseImage,
+                            enabled = capabilities.supportsPauseImageSelection,
+                        ) {
                             Text("Choose Image")
                         }
                         if (videoSettings.pauseImageUri != null) {
@@ -189,7 +216,11 @@ fun SettingsScreen(
                         }
                     }
                     Text(
-                        text = "Hide Video replaces only the picture; audio remains live.",
+                        text = if (capabilities.supportsPauseImageSelection) {
+                            "Hide Video replaces only the picture; audio remains live."
+                        } else {
+                            "Custom image selection is unavailable in this environment."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = OghColors.OnSurfaceMuted,
                     )
@@ -258,6 +289,7 @@ private fun StreamDetailsCard(
 
 @Composable
 private fun ConnectPlatformsCard(
+    capabilities: PlatformCapabilities,
     onConnectProvider: (StreamingProvider) -> Unit,
     onAddDestination: () -> Unit,
 ) {
@@ -281,8 +313,10 @@ private fun ConnectPlatformsCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 StreamingProvider.entries.forEach { provider ->
+                    val supported = capabilities.providerCapability(provider).supported
                     Button(
                         onClick = { onConnectProvider(provider) },
+                        enabled = supported,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 56.dp)

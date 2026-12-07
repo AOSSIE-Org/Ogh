@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ogh.shared.ui.theme.OghColors
 import com.ogh.shared.domain.ProviderAccount
+import com.ogh.shared.domain.ProviderCapability
 import com.ogh.shared.domain.StreamingProvider
 
 /**
@@ -33,6 +34,7 @@ fun AccountsScreen(
     onConnect: (StreamingProvider) -> Unit,
     onDisconnect: (StreamingProvider) -> Unit,
     onBack: () -> Unit,
+    providerCapability: (StreamingProvider) -> ProviderCapability = { ProviderCapability(supported = true) },
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -83,6 +85,7 @@ fun AccountsScreen(
                 ProviderCard(
                     provider = provider,
                     account = account,
+                    capability = providerCapability(provider),
                     onConnect = { onConnect(provider) },
                     onDisconnect = { onDisconnect(provider) },
                 )
@@ -97,6 +100,7 @@ fun AccountsScreen(
 private fun ProviderCard(
     provider: StreamingProvider,
     account: ProviderAccount?,
+    capability: ProviderCapability,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -143,7 +147,11 @@ private fun ProviderCard(
                     )
                 } else if (!isConnected) {
                     Text(
-                        text = "Not connected",
+                        text = if (capability.supported) {
+                            "Not connected"
+                        } else {
+                            capability.reason ?: "Unavailable on this platform"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = OghColors.OnSurfaceMuted,
                     )
@@ -168,6 +176,7 @@ private fun ProviderCard(
             } else {
                 Button(
                     onClick = onConnect,
+                    enabled = capability.supported,
                     modifier = Modifier.semantics {
                         contentDescription = "Connect ${provider.displayName}"
                     },
@@ -178,7 +187,10 @@ private fun ProviderCard(
                         contentColor = Color.White,
                     ),
                 ) {
-                    Text("Connect", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = if (capability.supported) "Connect" else "Unavailable",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
             }
         }

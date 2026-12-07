@@ -2,11 +2,12 @@ package org.aossie.ogh.data
 
 import android.content.Context
 import android.util.Log
-import org.aossie.ogh.oauth.AndroidKeystoreTokenStorage
+import com.ogh.shared.data.DestinationJsonCodec as SharedDestinationJsonCodec
 import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.DestinationType
-import org.json.JSONArray
-import org.json.JSONObject
+import org.aossie.ogh.oauth.AndroidKeystoreTokenStorage
+
+internal typealias DestinationJsonCodec = SharedDestinationJsonCodec
 
 /** Persists manual destinations as one Android Keystore-encrypted document. */
 class SecureDestinationStorage(context: Context) {
@@ -31,39 +32,5 @@ class SecureDestinationStorage(context: Context) {
     private companion object {
         const val TAG = "DestinationStorage"
         const val STORAGE_KEY = "manual_destinations_v1"
-    }
-}
-
-internal object DestinationJsonCodec {
-    fun encode(destinations: List<Destination>): String = JSONArray().apply {
-        destinations.forEach { destination ->
-            put(JSONObject().apply {
-                put("id", destination.id)
-                put("name", destination.name)
-                put("rtmpUrl", destination.rtmpUrl)
-                put("streamKey", destination.streamKey)
-                put("enabled", destination.enabled)
-                put("colorHex", destination.colorHex)
-            })
-        }
-    }.toString()
-
-    fun decode(value: String): List<Destination> {
-        val array = JSONArray(value)
-        return buildList(array.length()) {
-            repeat(array.length()) { index ->
-                val item = array.getJSONObject(index)
-                add(
-                    Destination(
-                        id = item.getString("id"),
-                        name = item.getString("name"),
-                        rtmpUrl = item.getString("rtmpUrl"),
-                        streamKey = item.getString("streamKey"),
-                        enabled = item.optBoolean("enabled", true),
-                        colorHex = item.optString("colorHex", Destination.DEFAULT_COLOR_HEX),
-                    ),
-                )
-            }
-        }
     }
 }

@@ -84,6 +84,11 @@ data class PreviewUiState(
     val audioSettings: AudioSettings,
     val availableVideoSources: List<VideoSource>,
     val isSourceSwitching: Boolean = false,
+    val canCaptureScreen: Boolean = true,
+    val canCaptureMicrophone: Boolean = true,
+    val canCaptureSystemAudio: Boolean = true,
+    val canGoLive: Boolean = true,
+    val capabilityNotice: String? = null,
 )
 
 private val ControlHeight = 56.dp
@@ -124,6 +129,10 @@ fun PreviewScreen(
                     audioSettings = state.audioSettings,
                     destinations = state.destinations,
                     cameraCount = cameraCount,
+                    canCaptureScreen = state.canCaptureScreen,
+                    canCaptureMicrophone = state.canCaptureMicrophone,
+                    canCaptureSystemAudio = state.canCaptureSystemAudio,
+                    canGoLive = state.canGoLive,
                     streamState = state.streamState,
                     isSourceSwitching = state.isSourceSwitching,
                     useSingleRow = useSingleControlRow,
@@ -185,13 +194,14 @@ fun PreviewScreen(
                 }
 
                 if (!isStreaming && !isPaused && !isPreparing) {
+                    val label = state.capabilityNotice ?: if (isCamera) "Camera preview" else "Screen capture"
                     Text(
-                        text = if (isCamera) "Camera preview" else "Screen capture",
+                        text = label,
                         style = MaterialTheme.typography.labelLarge,
-                        color = Color.White,
+                        color = if (state.capabilityNotice != null) OghColors.Warning else Color.White,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = OghSpacing.Medium)
+                            .padding(horizontal = OghSpacing.Large, vertical = OghSpacing.Medium)
                             .background(Color.Black.copy(alpha = 0.55f), MaterialTheme.shapes.large)
                             .padding(horizontal = OghSpacing.Medium, vertical = OghSpacing.Small),
                     )
@@ -207,6 +217,10 @@ private fun PreviewControls(
     audioSettings: AudioSettings,
     destinations: List<Destination>,
     cameraCount: Int,
+    canCaptureScreen: Boolean,
+    canCaptureMicrophone: Boolean,
+    canCaptureSystemAudio: Boolean,
+    canGoLive: Boolean,
     streamState: StreamState,
     isSourceSwitching: Boolean,
     useSingleRow: Boolean,
@@ -234,6 +248,7 @@ private fun PreviewControls(
         SourceControls(
             selectedSource = selectedSource,
             cameraCount = cameraCount,
+            canCaptureScreen = canCaptureScreen,
             enabled = canChangeSource,
             onSelectScreen = onSelectScreen,
             onSelectCamera = onSelectCamera,
@@ -241,16 +256,16 @@ private fun PreviewControls(
         SelectionButton(
             label = "Mic",
             icon = OghIcon.MICROPHONE,
-            selected = audioSettings.enableMicrophone,
-            enabled = !isPreparing,
+            selected = audioSettings.enableMicrophone && canCaptureMicrophone,
+            enabled = !isPreparing && canCaptureMicrophone,
             onClick = onToggleMicrophone,
             modifier = Modifier.weight(0.7f),
         )
         SelectionButton(
             label = "System Audio",
             icon = OghIcon.SPEAKER,
-            selected = audioSettings.enableSystemAudio,
-            enabled = !isPreparing,
+            selected = audioSettings.enableSystemAudio && canCaptureSystemAudio,
+            enabled = !isPreparing && canCaptureSystemAudio,
             onClick = onToggleSystemAudio,
             modifier = Modifier.weight(1.3f),
         )
@@ -259,7 +274,7 @@ private fun PreviewControls(
         ActionButtons(
             streamState = streamState,
             isLive = isLive,
-            canGoLive = enabledDestinations.isNotEmpty(),
+            canGoLive = canGoLive && enabledDestinations.isNotEmpty(),
             isPaused = isPaused,
             onStartStream = onStartStream,
             onRequestStop = { confirmStop = true },
@@ -387,6 +402,7 @@ private fun DestinationStrip(
 private fun RowScope.SourceControls(
     selectedSource: VideoSource,
     cameraCount: Int,
+    canCaptureScreen: Boolean,
     enabled: Boolean,
     onSelectScreen: () -> Unit,
     onSelectCamera: () -> Unit,
@@ -395,8 +411,8 @@ private fun RowScope.SourceControls(
     SelectionButton(
         label = "Screen",
         icon = OghIcon.SCREEN,
-        selected = selectedSource == VideoSource.SCREEN,
-        enabled = enabled,
+        selected = selectedSource == VideoSource.SCREEN && canCaptureScreen,
+        enabled = enabled && canCaptureScreen,
         onClick = onSelectScreen,
         modifier = Modifier.weight(1f),
     )
