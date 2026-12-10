@@ -148,6 +148,7 @@ class StreamViewModel(
     fun toggleDestination(id: String) {
         if (_streamState.value.locksConfiguration) return
         destinationRepository.toggleEnabled(id)
+        persistProviderChoices()
     }
 
     /** Adds the one destination owned by a newly connected provider account. */
@@ -160,6 +161,14 @@ class StreamViewModel(
     fun removeProviderDestination(provider: StreamingProvider) {
         if (_streamState.value.locksConfiguration) return
         destinationRepository.removeProviderDestination(provider)
+        persistProviderChoices()
+    }
+
+    /** Manual destinations are saved by their own store; only provider choices live in settings. */
+    private fun persistProviderChoices() {
+        if (destinationRepository.disabledProviderTypes != settingsSnapshot.disabledProviders) {
+            persistSettings()
+        }
     }
 
     // --- Settings Updates ---
@@ -229,6 +238,7 @@ class StreamViewModel(
         _videoSettings.value = settings.videoSettings
         _audioSettings.value = settings.audioSettings
         _streamMetadata.value = settings.streamMetadata
+        destinationRepository.restoreDisabledProviderTypes(settings.disabledProviders)
     }
 
     private fun persistSettings() {
@@ -236,6 +246,7 @@ class StreamViewModel(
             videoSettings = _videoSettings.value,
             audioSettings = _audioSettings.value,
             streamMetadata = _streamMetadata.value,
+            disabledProviders = destinationRepository.disabledProviderTypes,
         )
         settingsSnapshot = snapshot
         if (settingsStore != null) settingsSaveRequests.trySend(snapshot)

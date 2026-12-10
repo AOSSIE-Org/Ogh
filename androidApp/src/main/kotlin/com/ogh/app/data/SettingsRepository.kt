@@ -7,12 +7,14 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
+import com.ogh.shared.domain.DestinationType
 import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.VideoSettings
 import java.io.IOException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import org.json.JSONObject
 
 private val Context.settingsDataStore by preferencesDataStore(name = "app_settings")
@@ -68,6 +70,7 @@ internal object SettingsJsonCodec {
             put("sampleRate", settings.audioSettings.sampleRate)
             put("stereo", settings.audioSettings.stereo)
         })
+        put("disabledProviders", JSONArray(settings.disabledProviders.map { it.name }))
         put("metadata", JSONObject().apply {
             put("title", settings.streamMetadata.title)
             put("description", settings.streamMetadata.description)
@@ -83,7 +86,14 @@ internal object SettingsJsonCodec {
         val audio = json.optJSONObject("audio")
         val metadata = json.optJSONObject("metadata")
 
+        val disabled = json.optJSONArray("disabledProviders")
+
         AppSettings(
+            disabledProviders = (0 until (disabled?.length() ?: 0))
+                .mapNotNull { index ->
+                    DestinationType.entries.firstOrNull { it.name == disabled?.optString(index) }
+                }
+                .toSet(),
             videoSettings = VideoSettings(
                 source = enumValue(video?.optString("source"), defaults.videoSettings.source),
                 resolution = enumValue(

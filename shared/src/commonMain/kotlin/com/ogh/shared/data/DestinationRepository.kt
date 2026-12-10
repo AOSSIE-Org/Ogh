@@ -17,13 +17,22 @@ class DestinationRepository {
     /** Persistence adapters may observe user-initiated collection changes. */
     var onChanged: ((List<Destination>) -> Unit)? = null
 
+    /**
+     * Providers the user switched off. Provider destinations are rebuilt from the
+     * connected accounts, so this choice has to be kept apart from them.
+     */
+    var disabledProviderTypes: Set<DestinationType> = emptySet()
+        private set
+
     fun getEnabledDestinations(): List<Destination> =
         _destinations.value.filter(Destination::enabled)
 
     fun addDestination(destination: Destination) = update { it + destination }
 
     fun addProviderDestination(provider: StreamingProvider) {
-        val destination = providerDestination(provider)
+        val destination = providerDestination(provider).let {
+            it.copy(enabled = it.type !in disabledProviderTypes)
+        }
         update { current ->
             if (current.any { it.type == destination.type }) current else current + destination
         }
@@ -31,6 +40,7 @@ class DestinationRepository {
 
     fun removeProviderDestination(provider: StreamingProvider) {
         val type = destinationType(provider)
+        disabledProviderTypes -= type
         update { current -> current.filterNot { it.type == type } }
     }
 
@@ -40,8 +50,26 @@ class DestinationRepository {
 
     fun removeDestination(id: String) = update { list -> list.filterNot { it.id == id } }
 
-    fun toggleEnabled(id: String) = update { list ->
-        list.map { if (it.id == id) it.copy(enabled = !it.enabled) else it }
+    fun toggleEnabled(id: String) {
+        val target = getById(id) ?: return
+        if (target.type != DestinationType.RTMP_MANUAL) {
+            disabledProviderTypes = if (target.enabled) {
+                disabledProviderTypes + target.type
+            } else {
+                disabledProviderTypes - target.type
+            }
+        }
+        update { list -> list.map { if (it.id == id) it.copy(enabled = !it.enabled) else it } }
+    }
+
+    /** Applies the saved provider choices, including to destinations already present. */
+    fun restoreDisabledProviderTypes(types: Set<DestinationType>) {
+        disabledProviderTypes = types
+        _destinations.update { list ->
+            list.map {
+                if (it.type == DestinationType.RTMP_MANUAL) it else it.copy(enabled = it.type !in types)
+            }
+        }
     }
 
     fun getById(id: String): Destination? = _destinations.value.find { it.id == id }

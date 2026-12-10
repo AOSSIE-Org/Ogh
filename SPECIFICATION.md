@@ -151,7 +151,9 @@ disconnected, in a connection operation, or connected with its locally retained
 account label.
 Connecting creates exactly one provider-managed destination. Disconnecting
 removes that destination and the local account record after attempting provider
-revocation.
+revocation. A provider destination the user disables stays disabled across
+activity recreation and restarts; disconnecting the provider clears that
+choice, so a new connection starts enabled.
 
 Provider destinations store no ingest key. Their `DestinationType` is
 `YOUTUBE_OAUTH` or `TWITCH_OAUTH`, and their endpoint is resolved in memory for
