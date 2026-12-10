@@ -101,22 +101,16 @@ internal fun planLayers(
  * [submit] stores the latest content (an earlier, not yet applied submission is
  * replaced). The GL thread calls [takeForFrame] once per frame, before drawing.
  * Content submitted with a gate is held back until the base source delivers a
- * frame newer than the one latched at submission, so layers of a scene with a
- * different source never appear over the previous source's last frame; after
- * the gate timeout it is applied anyway (for example a static screen that
- * produces no new frame). [awaitApplied] lets a caller wait until its
- * submission has been drawn.
+ * frame with a timestamp other than the given one, so a new scene's layers never
+ * appear over a frame the previous source delivered; until then the previously
+ * applied content (for example an opaque cover) stays. [awaitApplied] lets a
+ * caller wait until its submission was drawn.
  */
-internal class FrameContentHandOff<T : Any>(
-    private val clockMs: () -> Long,
-    private val defaultGateTimeoutMs: Long = 1_500,
-) {
+internal class FrameContentHandOff<T : Any> {
     private class Pending<T>(
         val content: T,
         val generation: Long,
         val gateTimestamp: Long?,
-        val gateTimeoutMs: Long,
-        val submittedAtMs: Long,
     )
 
     private val pending = AtomicReference<Pending<T>?>(null)
@@ -132,12 +126,11 @@ internal class FrameContentHandOff<T : Any>(
 
     /**
      * Submits [content] and returns its generation. With [gateOnFrameAfter], the
-     * content waits for a frame whose timestamp differs from that value, for at
-     * most [gateTimeoutMs].
+     * content waits for a frame whose timestamp differs from that value.
      */
-    fun submit(content: T, gateOnFrameAfter: Long? = null, gateTimeoutMs: Long = defaultGateTimeoutMs): Long {
+    fun submit(content: T, gateOnFrameAfter: Long? = null): Long {
         val generation = lock.withLock { ++nextGeneration }
-        pending.set(Pending(content, generation, gateOnFrameAfter, gateTimeoutMs, clockMs()))
+        pending.set(Pending(content, generation, gateOnFrameAfter))
         return generation
     }
 
@@ -147,9 +140,7 @@ internal class FrameContentHandOff<T : Any>(
      */
     fun takeForFrame(latchedFrameTimestamp: Long): T? {
         val next = pending.get() ?: return null
-        val gated = next.gateTimestamp != null &&
-            next.gateTimestamp == latchedFrameTimestamp &&
-            clockMs() - next.submittedAtMs < next.gateTimeoutMs
+        val gated = next.gateTimestamp != null && next.gateTimestamp == latchedFrameTimestamp
         if (gated) return null
         // A newer submission replaces this one and is taken on a later frame.
         if (!pending.compareAndSet(next, null)) return null
@@ -169,6 +160,22 @@ internal class FrameContentHandOff<T : Any>(
             remainingNanos = applied.awaitNanos(remainingNanos)
         }
         true
+    }
+}
+
+/**
+ * Accepts only revisions at least as new as the latest one accepted, so an
+ * overlay update queued earlier can never replace one applied later (for
+ * example the layers set when a session starts or a source switch begins).
+ */
+internal class LatestRevision {
+    private var latest = Long.MIN_VALUE
+
+    /** Accepts [revision] and records it, or rejects it when a newer one was already accepted. */
+    fun accept(revision: Long): Boolean {
+        if (revision < latest) return false
+        latest = revision
+        return true
     }
 }
 

@@ -76,7 +76,7 @@ class OverlayCompositionTest {
 
     @Test
     fun handOff_appliesTheLatestSubmissionInOneFrame() {
-        val handOff = FrameContentHandOff<String>(clockMs = { 0 })
+        val handOff = FrameContentHandOff<String>()
 
         handOff.submit("scene A")
         handOff.submit("scene B")
@@ -88,49 +88,34 @@ class OverlayCompositionTest {
 
     @Test
     fun handOff_gatedContentWaitsForANewSourceFrame() {
-        var now = 0L
-        val handOff = FrameContentHandOff<String>(clockMs = { now })
+        val handOff = FrameContentHandOff<String>()
 
         handOff.submit("camera layers", gateOnFrameAfter = 500)
 
-        // The previous source's last frame is still latched: keep the old layers.
-        assertNull(handOff.takeForFrame(latchedFrameTimestamp = 500))
-        now += 100
+        // Only the frame latched before the new source started: keep the cover.
         assertNull(handOff.takeForFrame(latchedFrameTimestamp = 500))
         // The new source delivered a frame: its layers appear on that same frame.
         assertEquals("camera layers", handOff.takeForFrame(latchedFrameTimestamp = 533))
     }
 
     @Test
-    fun handOff_gateTimesOutWhenTheNewSourceDeliversNoFrame() {
-        var now = 0L
-        val handOff = FrameContentHandOff<String>(clockMs = { now }, defaultGateTimeoutMs = 1_500)
+    fun handOff_gateNeverOpensWithoutANewFrame() {
+        // No timeout may uncover an old frame: however long the new source takes,
+        // the previously applied content (the cover) stays.
+        val handOff = FrameContentHandOff<String>()
+        handOff.submit("cover")
+        handOff.takeForFrame(latchedFrameTimestamp = 500)
 
         handOff.submit("screen layers", gateOnFrameAfter = 500)
-        now = 1_499
-        assertNull(handOff.takeForFrame(latchedFrameTimestamp = 500))
-        now = 1_500
+        repeat(10_000) { assertNull(handOff.takeForFrame(latchedFrameTimestamp = 500)) }
 
-        assertEquals("screen layers", handOff.takeForFrame(latchedFrameTimestamp = 500))
-    }
-
-    @Test
-    fun handOff_aSubmissionCanUseAShorterGateTimeout() {
-        var now = 0L
-        val handOff = FrameContentHandOff<String>(clockMs = { now })
-
-        handOff.submit("screen layers", gateOnFrameAfter = 500, gateTimeoutMs = 300)
-        now = 299
-        assertNull(handOff.takeForFrame(latchedFrameTimestamp = 500))
-        now = 300
-
-        assertEquals("screen layers", handOff.takeForFrame(latchedFrameTimestamp = 500))
+        assertEquals("cover", handOff.current)
     }
 
     @Test
     fun handOff_anUngatedSubmissionReplacesAGatedOne() {
         // For example Hide Video during a source switch: the slate must not wait.
-        val handOff = FrameContentHandOff<String>(clockMs = { 0 })
+        val handOff = FrameContentHandOff<String>()
 
         handOff.submit("camera layers", gateOnFrameAfter = 500)
         handOff.submit("slate")
@@ -140,7 +125,7 @@ class OverlayCompositionTest {
 
     @Test
     fun handOff_awaitAppliedReturnsOnceTheGlThreadDrewTheSubmission() {
-        val handOff = FrameContentHandOff<String>(clockMs = { 0 })
+        val handOff = FrameContentHandOff<String>()
         val generation = handOff.submit("slate")
         val waiting = CountDownLatch(1)
         var applied = false
@@ -159,20 +144,53 @@ class OverlayCompositionTest {
 
     @Test
     fun handOff_awaitAppliedTimesOutWhenNoFrameIsDrawn() {
-        val handOff = FrameContentHandOff<String>(clockMs = { 0 })
+        val handOff = FrameContentHandOff<String>()
 
         assertFalse(handOff.awaitApplied(handOff.submit("slate"), timeoutMs = 50))
     }
 
     @Test
     fun handOff_aLaterAppliedSubmissionSatisfiesAnEarlierWait() {
-        val handOff = FrameContentHandOff<String>(clockMs = { 0 })
+        val handOff = FrameContentHandOff<String>()
         val first = handOff.submit("A")
         handOff.submit("B")
 
         handOff.takeForFrame(latchedFrameTimestamp = 1)
 
         assertTrue(handOff.awaitApplied(first, timeoutMs = 0))
+    }
+
+    @Test
+    fun handOff_aTimedOutHideLeavesItsSubmissionUnapplied() {
+        // pauseVideo reports failure and restores the layers when no frame drew the slate.
+        val handOff = FrameContentHandOff<String>()
+        val slate = handOff.submit("slate")
+
+        assertFalse(handOff.awaitApplied(slate, timeoutMs = 20))
+        handOff.submit("layers")
+
+        assertEquals("layers", handOff.takeForFrame(latchedFrameTimestamp = 1))
+        assertNull(handOff.current?.takeIf { it == "slate" })
+    }
+
+    // --- Revisions ---
+
+    @Test
+    fun latestRevision_rejectsAnUpdateOlderThanOneAlreadyApplied() {
+        val revisions = LatestRevision()
+
+        assertTrue(revisions.accept(2)) // layers set when the session starts
+        assertFalse(revisions.accept(1)) // an earlier queued push arrives late
+
+        assertTrue(revisions.accept(2))
+        assertTrue(revisions.accept(3))
+    }
+
+    @Test
+    fun latestRevision_acceptsUpdatesArrivingInOrder() {
+        val revisions = LatestRevision()
+
+        assertTrue((1L..100L).all(revisions::accept))
     }
 
     // --- Retained images ---

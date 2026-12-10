@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Level
 import java.util.logging.Logger
 
@@ -98,6 +99,14 @@ class StreamViewModel(
      * slower earlier update can never overwrite a later one.
      */
     private val pipelineDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    /**
+     * Increases with every layer update sent to the service, taken when the update
+     * is created. The service ignores an update older than one it already applied,
+     * so neither a slow queued update nor one sent from another thread can
+     * overtake the layers set when a session starts or a source switch begins.
+     */
+    private val overlayRevision = AtomicLong()
 
     private val _settingsLoaded = MutableStateFlow(false)
     val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
@@ -271,7 +280,8 @@ class StreamViewModel(
         _isSourceSwitching.value = true
         viewModelScope.launch {
             try {
-                withContext(pipelineDispatcher) { service.setSceneOverlays(scene.overlays) }
+                val revision = overlayRevision.incrementAndGet()
+                withContext(pipelineDispatcher) { service.setSceneOverlays(scene.overlays, revision) }
                 if (_streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED)) {
                     _scenes.value = _scenes.value.selected(id)
                     refreshLayerWarning()
@@ -392,7 +402,8 @@ class StreamViewModel(
     private fun pushActiveOverlays() {
         val service = ScreenCaptureService.instance ?: return
         val overlays = _scenes.value.active.overlays
-        viewModelScope.launch(pipelineDispatcher) { service.setSceneOverlays(overlays) }
+        val revision = overlayRevision.incrementAndGet()
+        viewModelScope.launch(pipelineDispatcher) { service.setSceneOverlays(overlays, revision) }
     }
 
     private fun refreshLayerWarning() {
@@ -573,7 +584,7 @@ class StreamViewModel(
         streamStartTimeMs = System.currentTimeMillis()
 
         // The first published frame must already show this scene's layers.
-        service.setSceneOverlays(_scenes.value.active.overlays)
+        service.setSceneOverlays(_scenes.value.active.overlays, overlayRevision.incrementAndGet())
 
         if (!service.startStreams(endpoints)) {
             streamStartTimeMs = 0
@@ -638,8 +649,9 @@ class StreamViewModel(
         viewModelScope.launch {
             try {
                 val overlays = targetScene?.overlays ?: _scenes.value.active.overlays
+                val revision = overlayRevision.incrementAndGet()
                 val switched = withContext(pipelineDispatcher) {
-                    service.switchVideoSource(source, resultCode, data, overlays)
+                    service.switchVideoSource(source, resultCode, data, overlays, revision)
                 }
                 if (_streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED)) {
                     if (switched) {

@@ -554,11 +554,15 @@ GL. Content therefore never changes through that queue: the composed bitmap is
 handed to the GL thread and loaded in the filter's draw call, making each
 change atomic per frame with the latest change winning. Only `setFilter()`
 with that same filter is ever queued, at a fresh GL start; it is one operation
-and idempotent when replayed. A change of base source cuts through an opaque
-cover that is confirmed drawn before the source changes and replaced by the
-new scene's layers on the new source's first latched frame. All
-calls that change what the pipeline shows run on one serial dispatcher in state
-order. Content that cannot be loaded is reported, never substituted. Images are referenced by retained document URI and
+and idempotent when replayed. Uploads use a private copy because RootEncoder
+recycles every bitmap it uploads. A change of base source cuts through an
+opaque cover: the old source is replaced by `NoVideoSource` under the cover, the
+latched timestamp is recorded before the new source starts, and the new
+scene's layers replace the cover only on a frame with a different timestamp;
+there is no timeout that could reveal an old frame. Layer updates carry an
+increasing revision and older ones are ignored, and all calls that change what
+the pipeline shows run on one serial dispatcher in state order. Hide Video
+succeeds only once a rendered frame shows the slate. Content that cannot be loaded is reported, never substituted. Images are referenced by retained document URI and
 never copied; a URI's read access is released only when no layer or pause image
 uses it.
 

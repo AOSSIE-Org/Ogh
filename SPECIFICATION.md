@@ -292,10 +292,10 @@ If the document cannot be decoded, rendering falls back to the logo.
 The bitmap uses bounded decoding, center-crop scaling, encoder dimensions, and
 RootEncoder's GL filter API. The slate is drawn by the same overlay filter as
 scene layers (§6.3): Hide replaces the layers with the slate and Show restores
-them, each in a single rendered frame. Hide is reported only after a rendered
-frame shows the slate (or no frame was rendered in 250 ms, in which case none
-was published either); frames rendered before that may still be in the
-encoder. Each requests a keyframe so the change reaches viewers promptly. Audio is independent
+them, each in a single rendered frame. Hide succeeds only after a rendered
+frame shows the slate; if none does within 1 s, the layers are restored and
+**Could not hide video** is shown. Frames rendered before the slate may still
+be in the encoder. Each requests a keyframe so the change reaches viewers promptly. Audio is independent
 and remains live with the source selected before preparation. **Show Video**
 reveals the selected screen or camera without rebuilding capture or intended
 RTMP connections.
@@ -526,19 +526,27 @@ rendered frame and keeps that queue across a GL stop/start, so Ogh never
 changes filters to change content: a composed bitmap is handed to the GL thread
 (`FrameContentHandOff`) and loaded in the filter's draw call, so every scene
 switch, layer edit, and Hide/Show lands in exactly one frame and a later
-update always replaces an earlier one. The only queued operation is
+update always replaces an earlier one. RootEncoder's `TextureLoader` recycles
+every bitmap it uploads, so the filter uploads a private copy and Ogh's own
+bitmaps (the current content, reloaded after GL recreation, and shared ones)
+stay usable. The only queued operation is
 `setFilter()` with that same filter whenever preview or streaming starts GL
 fresh: one operation, applied on the first rendered frame, which still leaves
 exactly that filter if it is replayed after a later restart. A change of base
-source cuts through black: an opaque cover is drawn (and confirmed drawn)
-before the source changes, one more frame is rendered under it so any frame the
-old source still delivered is consumed, and the new scene's layers replace the
-cover on the first frame the new source delivers (at most 1.5 s for a camera,
-0.3 s for a screen, which may produce no new frame while static). Neither
-scene's layers are ever shown over the other scene's source.
+source cuts through black: an opaque cover is drawn (and confirmed drawn), the
+old source is replaced by RootEncoder's `NoVideoSource`, one more frame is
+rendered under the cover so anything the old source still queued is latched,
+and the latched frame timestamp is recorded before the new source starts. The
+new scene's layers replace the cover on the first frame with a different
+timestamp, which can only come from the new source (a reattached screen
+delivers one at once). There is no timeout: if the new source delivers nothing,
+the output stays covered rather than showing an old frame.
 
-`StreamViewModel` sends every change of what the pipeline shows through one
-serial dispatcher, in the order the state changed: layer pushes when the active
+`StreamViewModel` stamps every layer update it sends with an increasing
+revision, and the service ignores an update older than one it already applied,
+so an update queued earlier can never overtake the layers set at Go Live or at
+the start of a source switch. Updates run on one serial dispatcher, in the
+order the state changed: layer pushes when the active
 scene's layers change or the service binds, same-source live scene selection
 (the scene becomes active once its layers are drawn), and live source switches,
 which carry the target scene's layers into `switchVideoSource` so the source and
