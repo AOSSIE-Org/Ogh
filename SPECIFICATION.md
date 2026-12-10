@@ -558,8 +558,10 @@ uses them, and the composition's long edge is capped at 1920 px.
 Layers are laid out on the landscape encoded canvas, except while a camera is
 held upright: RootEncoder then fits the filtered texture into a 9:16 camera
 picture centered in the landscape output, so layers (and the slate) are
-composed on that portrait picture to keep their aspect ratio, and recomposed
-when physical orientation or the source changes. The camera preview
+composed on that portrait picture to keep their aspect ratio. A physical
+rotation that changes the picture's shape cuts through the switch cover (the
+stream viewport would otherwise change a frame or two before the recomposed
+layers), and is applied on a background thread so the UI never waits for it. The camera preview
 center-crops, so a layer near the top or bottom edge can be partly hidden in
 Preview while it is complete in the stream.
 

@@ -1,6 +1,7 @@
 package org.aossie.ogh
 
 import android.graphics.Bitmap
+import java.util.concurrent.Executors
 import android.graphics.Color
 import androidx.core.graphics.createBitmap
 import android.app.NotificationChannel
@@ -145,8 +146,17 @@ class ScreenCaptureService : Service() {
     /** Rejects overlay updates older than one already applied. */
     private val overlayRevisions = LatestRevision()
 
-    /** True while a live source switch runs, so layout changes wait for the new source. */
-    private var switchingSource = false
+    /**
+     * True while the switch cover is held (a source change or a reshaping
+     * rotation), so layout changes wait until the new picture is ready.
+     */
+    private var coverHeld = false
+
+    /**
+     * Applies physical orientation changes off the main thread: a change that
+     * reshapes the camera picture waits for covered frames to be drawn.
+     */
+    private val orientationExecutor = Executors.newSingleThreadExecutor { Thread(it, "OghOrientation") }
 
     /**
      * Receives the IDs of visible layers whose content could not be loaded each
@@ -188,8 +198,7 @@ class ScreenCaptureService : Service() {
         physicalOrientationTracker = PhysicalOrientationTracker(
             applicationContext,
             displayFallbackOrientation(CameraHelper.getCameraOrientation(applicationContext)),
-            ::onPhysicalOrientationChanged,
-        )
+        ) { orientation -> orientationExecutor.execute { onPhysicalOrientationChanged(orientation) } }
         physicalOrientationTracker.start()
         instance = this
     }
@@ -217,6 +226,7 @@ class ScreenCaptureService : Service() {
         Log.i(TAG, "Service destroyed — releasing resources")
         instance = null
         if (::physicalOrientationTracker.isInitialized) physicalOrientationTracker.stop()
+        orientationExecutor.shutdownNow()
         releasePipeline()
     }
 
@@ -877,7 +887,7 @@ class ScreenCaptureService : Service() {
         val previousProjection = mediaProjection
         val previousOverlays = sceneOverlays
         var createdProjection: MediaProjection? = null
-        switchingSource = true
+        coverHeld = true
         try {
             return runCatching {
                 if (source == VideoSource.SCREEN && mediaProjection == null) {
@@ -943,7 +953,7 @@ class ScreenCaptureService : Service() {
                 false
             }
         } finally {
-            switchingSource = false
+            coverHeld = false
         }
     }
 
@@ -1028,10 +1038,30 @@ class ScreenCaptureService : Service() {
         false
     }
 
+    /**
+     * Applies a new physical orientation. When it changes the camera picture's
+     * shape while the pipeline draws (portrait ↔ landscape), the stream viewport
+     * would switch a frame or two before the recomposed layers arrive, so the
+     * change cuts through the switch cover like a source change: the cover is
+     * drawn, the new orientation applied, one more frame rendered under it, and
+     * then the layers (or slate) for the new shape replace it.
+     */
     @Synchronized
     private fun onPhysicalOrientationChanged(orientation: PhysicalOrientation) {
         if (!::multiStream.isInitialized || !selectedVideoSource.usesCamera) return
-        applyCameraOrientation(orientation)
+        if (!isGlActive() || overlayCanvasSize() == publishedCanvas) {
+            applyCameraOrientation(orientation)
+            return
+        }
+        coverUntilDrawn()
+        coverHeld = true
+        try {
+            applyCameraOrientation(orientation)
+        } finally {
+            coverHeld = false
+        }
+        coverUntilDrawn()
+        publishOverlays()
     }
 
     private fun applyCameraOrientation(
@@ -1066,7 +1096,7 @@ class ScreenCaptureService : Service() {
      * A source switch publishes its own layers once the new source is ready.
      */
     private fun relayoutOverlays() {
-        if (!switchingSource && overlayCanvasSize() != publishedCanvas) publishOverlays()
+        if (!coverHeld && overlayCanvasSize() != publishedCanvas) publishOverlays()
     }
 
     private fun encodedVideoDimensions(): Pair<Int, Int> =
