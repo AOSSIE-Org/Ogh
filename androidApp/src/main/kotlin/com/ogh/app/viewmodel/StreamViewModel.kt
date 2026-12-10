@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.pedro.common.ConnectChecker
 import org.aossie.ogh.ScreenCaptureService
 import org.aossie.ogh.data.AppSettingsStore
+import org.aossie.ogh.data.ProviderDestinationSettings
 import com.ogh.shared.data.DestinationRepository
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
@@ -22,12 +23,16 @@ import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
 import com.ogh.shared.validation.RtmpValidator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.logging.Level
 import java.util.logging.Logger
 
@@ -41,10 +46,12 @@ import java.util.logging.Logger
  */
 class StreamViewModel(
     private val settingsStore: AppSettingsStore? = null,
+    private val providerSettings: ProviderDestinationSettings? = null,
 ) : ViewModel(), ConnectChecker {
 
     // --- Destination Management ---
     val destinationRepository = DestinationRepository()
+    private val providerPreferenceLock = Mutex()
 
     // --- Stream State ---
     private val _streamState = MutableStateFlow(StreamState.IDLE)
@@ -144,23 +151,95 @@ class StreamViewModel(
         log(Subsystems.STREAMER, LogLevel.INFO, "Destination removed: ${dest?.name ?: id}")
     }
 
-    /** Toggles enabled/disabled state of a destination. */
+    /** Toggles a destination, saving provider choices before enabling broadcast to it. */
     fun toggleDestination(id: String) {
         if (_streamState.value.locksConfiguration) return
-        destinationRepository.toggleEnabled(id)
+        val destination = destinationRepository.getById(id) ?: return
+        val provider = when (destination.type) {
+            DestinationType.RTMP_MANUAL -> null
+            DestinationType.YOUTUBE_OAUTH -> StreamingProvider.YOUTUBE
+            DestinationType.TWITCH_OAUTH -> StreamingProvider.TWITCH
+        }
+        val store = providerSettings
+        if (provider == null || store == null) {
+            destinationRepository.toggleEnabled(id)
+            return
+        }
+
+        viewModelScope.launch {
+            providerPreferenceLock.withLock {
+                if (_streamState.value.locksConfiguration) return@withLock
+                val current = destinationRepository.getById(id) ?: return@withLock
+                val enabled = !current.enabled
+                try {
+                    store.setEnabled(provider, enabled)
+                    destinationRepository.updateDestination(current.copy(enabled = enabled))
+                } catch (_: IOException) {
+                    _statusMessage.value = "Could not save the ${provider.displayName} destination setting."
+                }
+            }
+        }
+    }
+
+    /** Restores connected accounts without defaulting to on if preferences cannot be read. */
+    suspend fun restoreDestinations(
+        manual: List<Destination>,
+        connectedProviders: () -> Set<StreamingProvider>,
+    ) = providerPreferenceLock.withLock {
+        val states = loadProviderDestinationStates()
+        destinationRepository.restoreDestinations(
+            manual,
+            connectedProviders().associateWith { states[it] == true },
+        )
     }
 
     /** Adds the one destination owned by a newly connected provider account. */
-    fun addProviderDestination(provider: StreamingProvider) {
-        if (_streamState.value.locksConfiguration) return
-        destinationRepository.addProviderDestination(provider)
+    suspend fun addProviderDestination(provider: StreamingProvider) = providerPreferenceLock.withLock {
+        if (!_streamState.value.locksConfiguration) {
+            val enabled = loadProviderDestinationStates()[provider] == true
+            destinationRepository.addProviderDestination(provider, enabled)
+        }
     }
 
-    /** Removes a provider destination after its account is disconnected. */
-    fun removeProviderDestination(provider: StreamingProvider) {
-        if (_streamState.value.locksConfiguration) return
+    /** Clears the saved choice before disconnecting so a failed cleanup can be retried. */
+    suspend fun removeProviderDestination(
+        provider: StreamingProvider,
+        disconnect: suspend () -> Boolean = { true },
+    ): Boolean = providerPreferenceLock.withLock {
+        if (_streamState.value.locksConfiguration) return@withLock false
+        val store = providerSettings
+        val previousEnabled: Boolean?
+        try {
+            previousEnabled = store?.loadEnabled()?.get(provider)
+            store?.clearEnabled(provider)
+        } catch (_: IOException) {
+            _statusMessage.value = "Could not clear the ${provider.displayName} destination setting."
+            return@withLock false
+        }
+        var disconnected = false
+        try {
+            disconnected = disconnect()
+        } finally {
+            if (!disconnected && previousEnabled != null) {
+                try {
+                    withContext(NonCancellable) { store.setEnabled(provider, previousEnabled) }
+                } catch (_: IOException) {
+                    _statusMessage.value = "Could not restore the ${provider.displayName} destination setting."
+                }
+            }
+        }
+        if (!disconnected) return@withLock false
         destinationRepository.removeProviderDestination(provider)
+        true
     }
+
+    private suspend fun loadProviderDestinationStates(): Map<StreamingProvider, Boolean> =
+        try {
+            providerSettings?.loadEnabled() ?: StreamingProvider.entries.associateWith { true }
+        } catch (_: IOException) {
+            _statusMessage.value = "Could not load provider destination settings. Provider destinations are off."
+            emptyMap()
+        }
 
     // --- Settings Updates ---
 
@@ -250,6 +329,7 @@ class StreamViewModel(
      */
     fun validateForStreaming(): String? {
         if (!_settingsLoaded.value) return "Settings are still loading. Try again in a moment."
+        if (providerPreferenceLock.isLocked) return "Wait for destination settings to finish saving."
         val enabled = destinationRepository.getEnabledDestinations()
         if (enabled.isEmpty()) return "No enabled destinations. Add at least one destination."
         return null

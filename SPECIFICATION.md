@@ -149,9 +149,12 @@ the color dot in the Destinations list, where it fades while the destination is
 disabled, and in the Preview **Sending to** strip. A provider is either
 disconnected, in a connection operation, or connected with its locally retained
 account label.
-Connecting creates exactly one provider-managed destination. Disconnecting
-removes that destination and the local account record after attempting provider
-revocation.
+Connecting creates exactly one provider-managed destination. Its switch starts
+on unless there is a saved choice. Ogh stores the YouTube and Twitch choices
+independently and restores them after activity recreation or app restart.
+If those preferences cannot be read, provider destinations stay off. Disconnecting
+removes the destination, local account record, and saved switch choice after
+attempting provider revocation.
 
 Provider destinations store no ingest key. Their `DestinationType` is
 `YOUTUBE_OAUTH` or `TWITCH_OAUTH`, and their endpoint is resolved in memory for
@@ -408,7 +411,8 @@ the service finishes the transition.
 
 The shared destination repository is an in-memory state owner observed by
 Compose. MainActivity synchronizes its manual subset to Android encrypted
-storage and reconstructs provider destinations from connected account records.
+storage. It restores destinations from connected accounts and the separate
+non-secret switch settings in Preferences DataStore before showing Preview.
 
 ### 6.3 ScreenCaptureService
 
