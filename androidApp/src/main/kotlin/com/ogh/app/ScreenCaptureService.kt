@@ -652,6 +652,12 @@ class ScreenCaptureService : Service() {
                     "Screen capture permission is required for system audio"
                 }
 
+                startForegroundNotification(
+                    usesMediaProjection = true,
+                    usesCamera = selectedVideoSource.usesCamera,
+                    usesMicrophone = previousMicrophone,
+                )
+
                 val projection =
                     mediaProjectionManager.getMediaProjection(resultCode, data)
                         ?: error("Failed to obtain screen capture permission")
