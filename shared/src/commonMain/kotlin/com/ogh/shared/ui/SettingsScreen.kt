@@ -80,6 +80,8 @@ fun SettingsScreen(
     onMetadataChanged: (StreamMetadata) -> Unit,
     onChoosePauseImage: () -> Unit,
     onUseDefaultPauseImage: () -> Unit,
+    onChooseRecordingFolder: () -> Unit = {},
+    onUseDefaultRecordingFolder: () -> Unit = {},
     onNavigateDestinations: () -> Unit,
     onAddDestination: () -> Unit,
     onNavigateAccounts: () -> Unit,
@@ -193,6 +195,29 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = OghColors.OnSurfaceMuted,
                     )
+                }
+                HorizontalDivider(color = OghColors.Outline)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Recording folder", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = if (videoSettings.recordingFolderUri == null) {
+                            "Movies/Ogh (default)"
+                        } else {
+                            "Custom local folder"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OghColors.OnSurfaceMuted,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onChooseRecordingFolder) {
+                            Text("Choose Folder")
+                        }
+                        if (videoSettings.recordingFolderUri != null) {
+                            TextButton(onClick = onUseDefaultRecordingFolder) {
+                                Text("Use Default")
+                            }
+                        }
+                    }
                 }
             }
 

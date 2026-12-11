@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pedro.common.ConnectChecker
+import org.aossie.ogh.LocalRecordingListener
 import org.aossie.ogh.ScreenCaptureService
 import org.aossie.ogh.data.AppSettingsStore
 import com.ogh.shared.data.DestinationRepository
@@ -12,6 +13,8 @@ import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.DestinationType
 import com.ogh.shared.domain.LogLevel
+import com.ogh.shared.domain.RecordingPolicy
+import com.ogh.shared.domain.RecordingState
 import com.ogh.shared.domain.StreamState
 import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.StreamEndpointPlanner
@@ -22,10 +25,13 @@ import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
 import com.ogh.shared.validation.RtmpValidator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.logging.Level
@@ -41,7 +47,7 @@ import java.util.logging.Logger
  */
 class StreamViewModel(
     private val settingsStore: AppSettingsStore? = null,
-) : ViewModel(), ConnectChecker {
+) : ViewModel(), ConnectChecker, LocalRecordingListener {
 
     // --- Destination Management ---
     val destinationRepository = DestinationRepository()
@@ -49,6 +55,12 @@ class StreamViewModel(
     // --- Stream State ---
     private val _streamState = MutableStateFlow(StreamState.IDLE)
     val streamState: StateFlow<StreamState> = _streamState.asStateFlow()
+
+    private val _recordingState = MutableStateFlow(RecordingState.IDLE)
+    val recordingState: StateFlow<RecordingState> = _recordingState.asStateFlow()
+
+    private val _recordingElapsedSeconds = MutableStateFlow(0L)
+    val recordingElapsedSeconds: StateFlow<Long> = _recordingElapsedSeconds.asStateFlow()
 
     private val _statusMessage = MutableStateFlow("Ready to stream")
     val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
@@ -73,6 +85,8 @@ class StreamViewModel(
     val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
 
     private var streamStartTimeMs: Long = 0
+    private var recordingStartTimeMs: Long = 0
+    private var recordingTickerJob: Job? = null
     private var providerEndpoints: Map<DestinationType, String> = emptyMap()
     private var settingsSnapshot = AppSettings()
     private val settingsSaveRequests = Channel<AppSettings>(Channel.CONFLATED)
@@ -94,6 +108,13 @@ class StreamViewModel(
 
     // --- Destination CRUD ---
 
+    private fun isConfigurationLocked(): Boolean =
+        RecordingPolicy.locksConfiguration(_streamState.value, _recordingState.value)
+
+    private fun isCaptureSessionLive(): Boolean =
+        _streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED) ||
+            _recordingState.value == RecordingState.RECORDING
+
     /** Adds a new destination after validation. Returns error message or null on success. */
     fun addDestination(
         name: String,
@@ -101,7 +122,7 @@ class StreamViewModel(
         key: String,
         colorHex: String = Destination.DEFAULT_COLOR_HEX,
     ): String? {
-        if (_streamState.value.locksConfiguration) return CONFIGURATION_LOCKED_MESSAGE
+        if (isConfigurationLocked()) return CONFIGURATION_LOCKED_MESSAGE
         val error = RtmpValidator.validateDestination(url, key, name)
         if (error != null) return error
 
@@ -119,7 +140,7 @@ class StreamViewModel(
 
     /** Updates an existing destination. Returns error message or null on success. */
     fun updateDestination(id: String, name: String, url: String, key: String, colorHex: String): String? {
-        if (_streamState.value.locksConfiguration) return CONFIGURATION_LOCKED_MESSAGE
+        if (isConfigurationLocked()) return CONFIGURATION_LOCKED_MESSAGE
         val error = RtmpValidator.validateDestination(url, key, name)
         if (error != null) return error
 
@@ -138,7 +159,7 @@ class StreamViewModel(
 
     /** Removes a destination by ID. */
     fun removeDestination(id: String) {
-        if (_streamState.value.locksConfiguration) return
+        if (isConfigurationLocked()) return
         val dest = destinationRepository.getById(id)
         destinationRepository.removeDestination(id)
         log(Subsystems.STREAMER, LogLevel.INFO, "Destination removed: ${dest?.name ?: id}")
@@ -146,32 +167,32 @@ class StreamViewModel(
 
     /** Toggles enabled/disabled state of a destination. */
     fun toggleDestination(id: String) {
-        if (_streamState.value.locksConfiguration) return
+        if (isConfigurationLocked()) return
         destinationRepository.toggleEnabled(id)
     }
 
     /** Adds the one destination owned by a newly connected provider account. */
     fun addProviderDestination(provider: StreamingProvider) {
-        if (_streamState.value.locksConfiguration) return
+        if (isConfigurationLocked()) return
         destinationRepository.addProviderDestination(provider)
     }
 
     /** Removes a provider destination after its account is disconnected. */
     fun removeProviderDestination(provider: StreamingProvider) {
-        if (_streamState.value.locksConfiguration) return
+        if (isConfigurationLocked()) return
         destinationRepository.removeProviderDestination(provider)
     }
 
     // --- Settings Updates ---
 
     fun updateVideoSettings(settings: VideoSettings) {
-        if (_streamState.value.locksConfiguration) return
+        if (isConfigurationLocked()) return
         _videoSettings.value = settings
         persistSettings()
     }
 
     fun updateAudioSettings(settings: AudioSettings) {
-        if (_streamState.value.locksConfiguration) return
+        if (isConfigurationLocked()) return
         _audioSettings.value = settings
         persistSettings()
     }
@@ -195,11 +216,7 @@ class StreamViewModel(
     }
 
     fun commitLiveAudioSettings(settings: AudioSettings) {
-        if (_streamState.value !in setOf(
-                StreamState.STREAMING,
-                StreamState.PAUSED,
-            )
-        ) {
+        if (!isCaptureSessionLive()) {
             return
         }
 
@@ -208,18 +225,14 @@ class StreamViewModel(
     }
 
     fun reportLiveAudioFailure(message: String) {
-        if (_streamState.value in setOf(
-                StreamState.STREAMING,
-                StreamState.PAUSED,
-            )
-        ) {
+        if (isCaptureSessionLive()) {
             _statusMessage.value = message
         }
     }
 
     /** Updates global metadata used for every supported provider broadcast. */
     fun updateStreamMetadata(metadata: StreamMetadata) {
-        if (_streamState.value.locksConfiguration) return
+        if (isConfigurationLocked()) return
         _streamMetadata.value = metadata
         persistSettings()
     }
@@ -257,7 +270,9 @@ class StreamViewModel(
 
     /** Enters a deterministic busy state before any provider or permission work begins. */
     fun beginPreparing(): Boolean {
-        if (_streamState.value.locksConfiguration) return false
+        if (_streamState.value.locksConfiguration || _recordingState.value == RecordingState.PREPARING) {
+            return false
+        }
         _streamState.value = StreamState.PREPARING
         _statusMessage.value = "Preparing stream…"
         stopRequested = false
@@ -311,7 +326,10 @@ class StreamViewModel(
         }
 
         // RootEncoder's MultiStream creates one RTMP client per enabled destination.
-        service.configureDestinations(endpoints.size)
+        if (!service.configureDestinations(endpoints.size)) {
+            preparationFailed("Stop recording before restarting stream")
+            return
+        }
         val prepared = service.prepareStream(
             resultCode,
             data,
@@ -374,7 +392,7 @@ class StreamViewModel(
         resultCode: Int? = null,
         data: Intent? = null,
     ) {
-        if (_streamState.value !in setOf(StreamState.STREAMING, StreamState.PAUSED)) return
+        if (!isCaptureSessionLive()) return
         if (_isSourceSwitching.value || source == _videoSettings.value.source) return
         val service = ScreenCaptureService.instance ?: run {
             _statusMessage.value = "Streaming service is unavailable"
@@ -388,14 +406,15 @@ class StreamViewModel(
                 val switched = withContext(Dispatchers.IO) {
                     service.switchVideoSource(source, resultCode, data)
                 }
-                if (_streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED)) {
+                if (isCaptureSessionLive()) {
                     if (switched) {
                         _videoSettings.value = _videoSettings.value.copy(source = source)
                         persistSettings()
-                        _statusMessage.value = if (_streamState.value == StreamState.PAUSED) {
-                            "Video hidden — ${source.displayName} selected"
-                        } else {
-                            "Live"
+                        _statusMessage.value = when {
+                            _streamState.value == StreamState.PAUSED ->
+                                "Video hidden — ${source.displayName} selected"
+                            _streamState.value == StreamState.STREAMING -> "Live"
+                            else -> "Recording"
                         }
                         log(Subsystems.CAPTURE, LogLevel.INFO, "Live video source changed")
                     } else {
@@ -406,6 +425,119 @@ class StreamViewModel(
                 _isSourceSwitching.value = false
             }
         }
+    }
+
+    fun validateForRecording(): String? {
+        if (!_settingsLoaded.value) return "Settings are still loading. Try again in a moment."
+        return null
+    }
+
+    fun beginPreparingRecording(): Boolean {
+        if (_recordingState.value.isActive || _streamState.value == StreamState.PREPARING) return false
+        _recordingState.value = RecordingState.PREPARING
+        if (!_streamState.value.locksConfiguration) {
+            _statusMessage.value = "Preparing recording…"
+        }
+        return true
+    }
+
+    fun recordingPreparationFailed(message: String, isError: Boolean = true) {
+        stopRecordingTicker()
+        recordingStartTimeMs = 0L
+        _recordingElapsedSeconds.value = 0L
+        _recordingState.value = if (isError) RecordingState.ERROR else RecordingState.IDLE
+        if (!_streamState.value.locksConfiguration) {
+            _statusMessage.value = message
+        }
+    }
+
+    fun startPreparedRecording(resultCode: Int? = null, data: Intent? = null) {
+        if (_recordingState.value != RecordingState.PREPARING) {
+            log(Subsystems.STREAMER, LogLevel.WARNING, "Ignored recording start without a Record request")
+            return
+        }
+        val service = ScreenCaptureService.instance ?: run {
+            recordingPreparationFailed("Service not available")
+            return
+        }
+        service.recordingCallback = this
+        val error = service.startLocalRecording(
+            resultCode = resultCode,
+            data = data,
+            videoSettings = _videoSettings.value,
+            audioSettings = _audioSettings.value,
+            enabledDestinationCount = destinationRepository.getEnabledDestinations().size.coerceAtLeast(1),
+        )
+        if (error != null) {
+            recordingPreparationFailed(error)
+            return
+        }
+        recordingStartTimeMs = System.currentTimeMillis()
+        _recordingElapsedSeconds.value = 0L
+        _recordingState.value = RecordingState.RECORDING
+        startRecordingTicker()
+        if (!_streamState.value.locksConfiguration) {
+            _statusMessage.value = "Recording"
+        }
+    }
+
+    fun stopRecording() {
+        stopRecordingTicker()
+        recordingStartTimeMs = 0L
+        _recordingElapsedSeconds.value = 0L
+        val service = ScreenCaptureService.instance
+        if (service == null) {
+            _recordingState.value = RecordingState.STOPPED
+            if (!_streamState.value.locksConfiguration) _statusMessage.value = "Recording stopped"
+            return
+        }
+        service.stopLocalRecording()
+    }
+
+    override fun onRecordingStarted() {
+        if (_recordingState.value != RecordingState.RECORDING) {
+            recordingStartTimeMs = System.currentTimeMillis()
+            _recordingState.value = RecordingState.RECORDING
+            startRecordingTicker()
+        }
+    }
+
+    override fun onRecordingStopped(saved: Boolean, message: String?) {
+        stopRecordingTicker()
+        recordingStartTimeMs = 0L
+        _recordingElapsedSeconds.value = 0L
+        _recordingState.value = RecordingState.STOPPED
+        if (!_streamState.value.locksConfiguration) {
+            _statusMessage.value = message ?: if (saved) "Recording saved" else "Recording stopped"
+        }
+    }
+
+    override fun onRecordingError(message: String, partialSaved: Boolean) {
+        stopRecordingTicker()
+        recordingStartTimeMs = 0L
+        _recordingElapsedSeconds.value = 0L
+        _recordingState.value = RecordingState.ERROR
+        if (!_streamState.value.locksConfiguration || partialSaved) {
+            _statusMessage.value = message
+        }
+    }
+
+    private fun startRecordingTicker() {
+        recordingTickerJob?.cancel()
+        recordingTickerJob = viewModelScope.launch {
+            while (isActive && _recordingState.value == RecordingState.RECORDING) {
+                if (recordingStartTimeMs > 0L) {
+                    _recordingElapsedSeconds.value =
+                        (System.currentTimeMillis() - recordingStartTimeMs) / 1000L
+                }
+                delay(1_000L)
+            }
+        }
+    }
+
+    private fun stopRecordingTicker() {
+        recordingTickerJob?.cancel()
+        recordingTickerJob = null
     }
 
     internal fun enabledManualDestinations(): List<Destination> =
@@ -422,9 +554,13 @@ class StreamViewModel(
     /** Stops the active stream. */
     fun stopStreaming() {
         stopRequested = true
-        ScreenCaptureService.instance?.finishSession()
+        ScreenCaptureService.instance?.stopStreamOnly()
         _streamState.value = StreamState.STOPPED
-        _statusMessage.value = "Stream stopped"
+        _statusMessage.value = if (_recordingState.value == RecordingState.RECORDING) {
+            "Recording"
+        } else {
+            "Stream stopped"
+        }
         _isSourceSwitching.value = false
         _streamingStats.value = StreamingStats()
         providerEndpoints = emptyMap()
@@ -483,11 +619,19 @@ class StreamViewModel(
     override fun onDisconnect() {
         if (stopRequested) {
             _streamState.value = StreamState.STOPPED
-            _statusMessage.value = "Stream stopped"
+            _statusMessage.value = if (_recordingState.value == RecordingState.RECORDING) {
+                "Recording"
+            } else {
+                "Stream stopped"
+            }
             return
         }
         _streamState.value = StreamState.STOPPED
-        _statusMessage.value = "Disconnected"
+        _statusMessage.value = if (_recordingState.value == RecordingState.RECORDING) {
+            "Recording"
+        } else {
+            "Disconnected"
+        }
         _streamingStats.value = StreamingStats()
         log(Subsystems.RTMP, LogLevel.WARNING, "Disconnected from server")
     }

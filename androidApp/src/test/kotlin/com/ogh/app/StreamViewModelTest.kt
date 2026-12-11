@@ -6,6 +6,7 @@ import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.LatencyMode
 import com.ogh.shared.domain.PrivacyStatus
+import com.ogh.shared.domain.RecordingState
 import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.StreamingProvider
 import com.ogh.shared.domain.DestinationType
@@ -421,6 +422,72 @@ class StreamViewModelTest {
             listOf("Twitch"),
             vm.destinationRepository.destinations.value.map { it.name },
         )
+    }
+
+    @Test
+    fun beginPreparingRecording_locksConfigurationAndAllowsStreamTransition() {
+        val vm = StreamViewModel()
+        vm.addDestination("Primary", "rtmps://example.com/live", "key")
+        val originalVideo = vm.videoSettings.value
+
+        assertTrue(vm.beginPreparingRecording())
+        assertEquals(RecordingState.PREPARING, vm.recordingState.value)
+
+        vm.updateVideoSettings(originalVideo.copy(fps = 60))
+        assertEquals(originalVideo, vm.videoSettings.value)
+
+        vm.onRecordingStarted()
+        assertEquals(RecordingState.RECORDING, vm.recordingState.value)
+        assertTrue(vm.beginPreparing())
+    }
+
+    @Test
+    fun activeStream_allowsPreparingRecording() {
+        val vm = StreamViewModel()
+        vm.onConnectionSuccess()
+
+        assertTrue(vm.beginPreparingRecording())
+        assertEquals(RecordingState.PREPARING, vm.recordingState.value)
+        assertEquals(StreamState.STREAMING, vm.streamState.value)
+    }
+
+    @Test
+    fun startPreparedRecording_withoutRecordRequest_isIgnored() {
+        val vm = StreamViewModel()
+        vm.startPreparedRecording()
+        assertEquals(RecordingState.IDLE, vm.recordingState.value)
+    }
+
+    @Test
+    fun recordingCallbacks_updateStateAndStatus() {
+        val vm = StreamViewModel()
+        assertTrue(vm.beginPreparingRecording())
+
+        vm.onRecordingStarted()
+        assertEquals(RecordingState.RECORDING, vm.recordingState.value)
+
+        vm.onRecordingStopped(saved = true, message = null)
+        assertEquals(RecordingState.STOPPED, vm.recordingState.value)
+        assertEquals("Recording saved", vm.statusMessage.value)
+
+        vm.onRecordingError("Low storage — partial recording saved", partialSaved = true)
+        assertEquals(RecordingState.ERROR, vm.recordingState.value)
+        assertEquals("Low storage — partial recording saved", vm.statusMessage.value)
+    }
+
+    @Test
+    fun continuesRecording_isTrueOnlyWhilePreparing() {
+        assertTrue(continuesRecording(RecordingState.PREPARING))
+        RecordingState.entries
+            .filterNot { it == RecordingState.PREPARING }
+            .forEach { state -> assertFalse(continuesRecording(state), state.name) }
+    }
+
+    @Test
+    fun storagePermission_isRequiredOnlyForDefaultMoviesOnApi28OrLower() {
+        assertTrue(requiresStoragePermissionForRecording(null, 28))
+        assertFalse(requiresStoragePermissionForRecording(null, 29))
+        assertFalse(requiresStoragePermissionForRecording("content://tree/ogh", 28))
     }
 
 }
