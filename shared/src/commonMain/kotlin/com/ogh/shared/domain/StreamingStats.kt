@@ -10,18 +10,8 @@ data class StreamingStats(
     val elapsedSeconds: Long = 0,
     val currentBitrate: Long = 0,
 ) {
-    /** Formatted elapsed time as HH:MM:SS. */
     val formattedTime: String
-        get() {
-            val hours = elapsedSeconds / 3600
-            val minutes = (elapsedSeconds % 3600) / 60
-            val seconds = elapsedSeconds % 60
-            return if (hours > 0) {
-                "${hours.pad()}:${minutes.pad()}:${seconds.pad()}"
-            } else {
-                "${minutes.pad()}:${seconds.pad()}"
-            }
-        }
+        get() = formatDuration(elapsedSeconds)
 
     /** Formatted bitrate as human-readable string. */
     val formattedBitrate: String
@@ -31,5 +21,19 @@ data class StreamingStats(
             else -> "$currentBitrate bps"
         }
 
-    private fun Long.pad(): String = this.toString().padStart(2, '0')
+    companion object {
+        fun formatDuration(elapsedSeconds: Long): String {
+            val safeSeconds = elapsedSeconds.coerceAtLeast(0L)
+            val hours = safeSeconds / 3600
+            val minutes = (safeSeconds % 3600) / 60
+            val seconds = safeSeconds % 60
+            return if (hours > 0) {
+                "${hours.pad()}:${minutes.pad()}:${seconds.pad()}"
+            } else {
+                "${minutes.pad()}:${seconds.pad()}"
+            }
+        }
+
+        private fun Long.pad(): String = this.toString().padStart(2, '0')
+    }
 }

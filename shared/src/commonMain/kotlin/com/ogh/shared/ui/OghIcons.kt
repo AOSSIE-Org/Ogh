@@ -25,6 +25,7 @@ internal enum class OghIcon {
     SPEAKER,
     EYE,
     EYE_OFF,
+    RECORD,
     STOP,
     CHEVRON_RIGHT,
     CHEVRON_DOWN,
@@ -93,6 +94,10 @@ internal fun OghIconImage(
                 drawPath(eye, tint, style = stroke)
                 drawCircle(tint, 3f * scale, p(12f, 12f), style = stroke)
                 if (icon == OghIcon.EYE_OFF) line(4f, 4f, 20f, 20f)
+            }
+            OghIcon.RECORD -> {
+                drawCircle(tint, 8.5f * scale, p(12f, 12f), style = stroke)
+                drawCircle(tint, 4f * scale, p(12f, 12f))
             }
             OghIcon.STOP -> drawRoundRect(
                 color = tint,

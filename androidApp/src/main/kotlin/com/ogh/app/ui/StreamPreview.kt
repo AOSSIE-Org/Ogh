@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import org.aossie.ogh.ScreenCaptureService
+import com.ogh.shared.domain.RecordingState
 import com.ogh.shared.domain.StreamState
 import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.ui.theme.OghColors
@@ -44,6 +45,7 @@ private data class PreviewSurface(
 fun StreamPreview(
     videoSettings: VideoSettings,
     streamState: StreamState,
+    recordingState: RecordingState = RecordingState.IDLE,
     enabledDestinationCount: Int,
     serviceReady: Boolean,
     modifier: Modifier = Modifier,
@@ -53,6 +55,8 @@ fun StreamPreview(
         context,
         Manifest.permission.CAMERA,
     ) == PackageManager.PERMISSION_GRANTED
+    val isLiveSourceActive = streamState == StreamState.STREAMING ||
+        recordingState == RecordingState.RECORDING
 
     when {
         streamState == StreamState.PAUSED -> PreviewMessage(
@@ -60,7 +64,7 @@ fun StreamPreview(
             message = "The pause image is live while the stream stays connected.",
             modifier = modifier,
         )
-        !videoSettings.source.usesCamera && streamState != StreamState.STREAMING -> PreviewMessage(
+        !videoSettings.source.usesCamera && !isLiveSourceActive -> PreviewMessage(
             title = "Screen selected",
             message = "Android will ask what to share when you tap Go Live.",
             modifier = modifier,
@@ -73,6 +77,7 @@ fun StreamPreview(
         else -> CaptureSurface(
             videoSettings = videoSettings,
             streamState = streamState,
+            recordingState = recordingState,
             enabledDestinationCount = enabledDestinationCount,
             serviceReady = serviceReady,
             modifier = modifier,
@@ -84,6 +89,7 @@ fun StreamPreview(
 private fun CaptureSurface(
     videoSettings: VideoSettings,
     streamState: StreamState,
+    recordingState: RecordingState,
     enabledDestinationCount: Int,
     serviceReady: Boolean,
     modifier: Modifier,
@@ -139,6 +145,7 @@ private fun CaptureSurface(
         videoSettings.fps,
         videoSettings.bitrate,
         streamState,
+        recordingState,
         enabledDestinationCount,
     ) {
         val target = previewSurface ?: return@LaunchedEffect
