@@ -7,6 +7,11 @@ Notable user-visible changes are recorded here. The format follows
 
 ### Added
 
+- Documented the platform-by-platform live-chat feasibility assessment across
+  YouTube, Twitch, Kick, TikTok LIVE, Instagram Live, and Facebook Live
+  (`ADR-019`) and added a collapsible floating `ChatPanel`,
+  `UnifiedChatController`, and `ChatTransport` boundary in `shared/` with
+  chronological source attribution and explicit single-destination reply routing.
 - Full-frame screen, back-camera, and front-camera source selection.
 - A live pause slate that keeps audio and RTMP connections active; users can
   show the Ogh logo or choose a local image.

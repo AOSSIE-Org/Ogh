@@ -512,3 +512,52 @@ The default interface is deterministic regardless of the prior orientation.
 Users who disable the lock may see a portrait launch before the interface
 follows the device. Android 16 and newer can ignore orientation requests on
 large screens, so the preview must still be correct in a landscape interface.
+
+## ADR-019: Cloud-backed unified chat placement with native client panel
+
+Status: accepted
+
+### Context
+
+Issue #26 requires evaluating on-device read/send chat APIs, authorization,
+restrictions, and lifecycle across YouTube, Twitch, Kick, TikTok LIVE,
+Instagram Live, and Facebook Live before implementation. Unified multi-platform
+chat may run directly on-device only if the complete target-platform set can be
+supported adequately without a hosted backend or confidential client secrets.
+
+### Platform Feasibility Verdict
+
+| Platform | Read / Send Mechanism | Auth & Restrictions | On-device Verdict |
+|---|---|---|---|
+| **Twitch** | EventSub WebSockets (`channel.chat.message`) + Helix `POST /helix/chat/messages` | Public OAuth (`user:read:chat`, `user:write:chat`, `user:bot`, `channel:bot`) | **Feasible** directly on-device |
+| **YouTube Live** | Data API v3 `liveChatMessages.list` / `streamList` + `insert` | OAuth 2.0 PKCE (`youtube` / `youtube.force-ssl`); 10,000 units/day default quota (`~5` read, `~50` write) | **Quota-constrained** for a shared public client ID |
+| **Kick** | `chat:write` REST + `events:subscribe` (`chat.message.sent`) | OAuth 2.1 with Client Secret; incoming chat events require a publicly reachable HTTPS **Webhook** server | **Not feasible** on-device for incoming chat |
+| **TikTok LIVE** | No official public developer API for real-time LIVE chat read/send | Reverse-engineered web/cookie protocols break and carry ToS/account risk | **Infeasible** via official APIs |
+| **Instagram Live** | Meta Graph API `/{live-media-id}/comments` + `live_comments` webhook | Professional IG linked to FB Page, Meta App Review, confidential App Secret, webhooks (`instagram_basic`, `instagram_manage_comments`) | **Not feasible** in an APK-only public client |
+| **Facebook Live** | Meta Graph API `/{live-video-id}/comments` + `/{comment-id}/comments` | Page Access Tokens (`pages_read_engagement`, `pages_manage_engagement`), Meta App Review, confidential App Secret, webhooks/SSE | **Not feasible** in an APK-only public client |
+
+### Decision
+
+Because four of the six target platforms (Kick, TikTok LIVE, Instagram Live, and
+Facebook Live) cannot be supported adequately on-device in an APK-only client
+without confidential server secrets, webhook endpoints, or unsupported
+reverse-engineering—and YouTube's shared public-client quota is tightly bounded—
+multi-platform unified live chat (`chat.unified`) is placed as a **cloud-backed
+capability under the Cloud Services Interface (CSI, #25)** rather than partial
+on-device platform scrapers.
+
+OGH owns the platform-independent client layer in `shared/`: the `ChatTransport`
+CSI-ready client boundary, `UnifiedChatController` (chronological ordering,
+bounded history, explicit reply-destination routing, permission checks, and
+reconnect/error handling), and the collapsible floating `ChatPanel` UI on
+`PreviewScreen`.
+
+### Consequences
+
+- No separate chat backend or unofficial platform scraper is embedded in OGH.
+- Opening, collapsing, reading, or replying in the chat panel never stops or
+  rebuilds local capture or RTMP outputs.
+- Implicit reply-to-all is prohibited; replies require an explicit writable
+  destination selection.
+- Until a CSI cloud provider is connected, the chat panel remains accessible on
+  Preview in an explicit unconfigured/disconnected state without mocked messages.

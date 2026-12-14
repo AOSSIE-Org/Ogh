@@ -49,6 +49,8 @@ import org.aossie.ogh.data.SecureDestinationStorage
 import org.aossie.ogh.data.SettingsRepository
 import org.aossie.ogh.viewmodel.StreamViewModel
 import org.aossie.ogh.ui.StreamPreview
+import com.ogh.shared.chat.UnconfiguredChatTransport
+import com.ogh.shared.chat.UnifiedChatController
 import com.ogh.shared.ui.AboutScreen
 import com.ogh.shared.ui.AboutUiState
 import com.ogh.shared.ui.AccountsScreen
@@ -127,6 +129,12 @@ class MainActivity : ComponentActivity() {
     private val youTubeApiClient = YouTubeApiClient()
     private val googleTokenRevoker = GoogleTokenRevoker()
     private var pendingOAuthProvider by mutableStateOf<StreamingProvider?>(null)
+    private val chatController by lazy {
+        UnifiedChatController(
+            transport = UnconfiguredChatTransport(),
+            scope = lifecycleScope,
+        )
+    }
     private val mediaProjectionManager by lazy {
         getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
     }
@@ -390,6 +398,7 @@ class MainActivity : ComponentActivity() {
             val audioSettings by viewModel.audioSettings.collectAsStateWithLifecycle()
             val streamMetadata by viewModel.streamMetadata.collectAsStateWithLifecycle()
             val connectedAccounts by tokenManager.accounts.collectAsStateWithLifecycle()
+            val chatState by chatController.uiState.collectAsStateWithLifecycle()
 
             LaunchedEffect(destinations.isEmpty(), streamState) {
                 when {
@@ -476,6 +485,12 @@ class MainActivity : ComponentActivity() {
                                 onPauseVideo = viewModel::pauseVideo,
                                 onResumeVideo = viewModel::resumeVideo,
                                 onOpenDestinations = { navigateToConfiguration(Screen.DESTINATIONS) },
+                                chatState = chatState,
+                                onToggleChat = chatController::togglePanel,
+                                onSelectChatReplySource = chatController::selectReplySource,
+                                onChatDraftChanged = chatController::updateDraft,
+                                onSendChatReply = { chatController.sendReply() },
+                                onReconnectChat = chatController::reconnect,
                             )
                             Screen.DESTINATIONS -> DestinationsScreen(
                                 destinations = destinations,
@@ -570,6 +585,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        chatController.dispose()
         if (::oauthManager.isInitialized) {
             oauthManager.dispose()
         }

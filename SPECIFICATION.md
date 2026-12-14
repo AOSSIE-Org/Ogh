@@ -783,7 +783,27 @@ following dependency order:
 
 This sequence describes the existing repository; it is not a milestone plan.
 
-## 16. Change control
+## 16. Unified live chat panel and routing
+
+Per ADR-019, full multi-platform incoming/outgoing live chat across YouTube,
+Twitch, Kick, TikTok LIVE, Instagram Live, and Facebook Live is treated as a
+cloud-backed capability (`chat.unified`) consumed through a generic
+`ChatTransport` boundary in `shared/src/commonMain/kotlin/com/ogh/shared/chat/`.
+
+- **Chronological feed and attribution:** `UnifiedChatController` merges
+  messages from connected chat sources in ascending timestamp order (preserving
+  arrival sequence for equal timestamps) within a bounded buffer and renders
+  each message with its platform badge, channel label, sender, and timestamp.
+- **Explicit reply routing:** Users must explicitly select one connected,
+  writable chat source (`canSend == true`) before sending a reply; implicit
+  reply-to-all is never performed. Read-only (`canRead == true, canSend == false`)
+  and disconnected sources surface explicit failure/disabled feedback.
+- **Streaming independence:** Expanding, collapsing, reconnecting, or sending in
+  the floating `ChatPanel` on Preview does not modify `StreamState`, capture
+  sources, or RTMP outputs. When no cloud chat provider is configured, the
+  panel opens in an explicit disconnected state rather than simulating messages.
+
+## 17. Change control
 
 User-visible behavior changes update README, this specification, privacy, OAuth
 setup, or changelog as applicable. A choice that constrains later architecture

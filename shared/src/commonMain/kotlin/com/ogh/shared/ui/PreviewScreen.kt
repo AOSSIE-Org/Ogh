@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ogh.shared.chat.ChatPanelUiState
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.StreamState
@@ -106,6 +107,12 @@ fun PreviewScreen(
     onPauseVideo: () -> Unit,
     onResumeVideo: () -> Unit,
     onOpenDestinations: () -> Unit,
+    chatState: ChatPanelUiState? = null,
+    onToggleChat: () -> Unit = {},
+    onSelectChatReplySource: (String?) -> Unit = {},
+    onChatDraftChanged: (String) -> Unit = {},
+    onSendChatReply: () -> Unit = {},
+    onReconnectChat: () -> Unit = {},
 ) {
     val isPreparing = state.streamState == StreamState.PREPARING
     val isStreaming = state.streamState == StreamState.STREAMING
@@ -159,6 +166,14 @@ fun PreviewScreen(
                     verticalArrangement = Arrangement.spacedBy(OghSpacing.Medium),
                 ) {
                     Box(Modifier.fillMaxWidth().heightIn(min = 38.dp)) {
+                        if (chatState != null) {
+                            ChatTogglePill(
+                                isOpen = chatState.isPanelOpen,
+                                unreadCount = chatState.unreadCount,
+                                onClick = onToggleChat,
+                                modifier = Modifier.align(Alignment.CenterStart),
+                            )
+                        }
                         OghMark(
                             modifier = Modifier
                                 .size(38.dp)
@@ -196,6 +211,20 @@ fun PreviewScreen(
                             .padding(horizontal = OghSpacing.Medium, vertical = OghSpacing.Small),
                     )
                 }
+
+                if (chatState?.isPanelOpen == true) {
+                    FloatingChatPanel(
+                        state = chatState,
+                        onSelectReplySource = onSelectChatReplySource,
+                        onDraftChanged = onChatDraftChanged,
+                        onSendReply = onSendChatReply,
+                        onReconnect = onReconnectChat,
+                        onClose = onToggleChat,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(OghSpacing.Large),
+                    )
+                }
             }
         }
     }
@@ -219,6 +248,12 @@ private fun PreviewControls(
     onPauseVideo: () -> Unit,
     onResumeVideo: () -> Unit,
     onOpenDestinations: () -> Unit,
+    chatState: ChatPanelUiState? = null,
+    onToggleChat: () -> Unit = {},
+    onSelectChatReplySource: (String?) -> Unit = {},
+    onChatDraftChanged: (String) -> Unit = {},
+    onSendChatReply: () -> Unit = {},
+    onReconnectChat: () -> Unit = {},
 ) {
     val isPreparing = streamState == StreamState.PREPARING
     val isPaused = streamState == StreamState.PAUSED
