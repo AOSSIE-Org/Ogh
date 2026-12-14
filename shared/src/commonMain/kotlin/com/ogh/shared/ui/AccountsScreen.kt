@@ -33,6 +33,7 @@ fun AccountsScreen(
     onConnect: (StreamingProvider) -> Unit,
     onDisconnect: (StreamingProvider) -> Unit,
     onBack: () -> Unit,
+    supportedProviders: Set<StreamingProvider> = StreamingProvider.entries.toSet(),
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -83,6 +84,7 @@ fun AccountsScreen(
                 ProviderCard(
                     provider = provider,
                     account = account,
+                    supported = provider in supportedProviders,
                     onConnect = { onConnect(provider) },
                     onDisconnect = { onDisconnect(provider) },
                 )
@@ -97,6 +99,7 @@ fun AccountsScreen(
 private fun ProviderCard(
     provider: StreamingProvider,
     account: ProviderAccount?,
+    supported: Boolean,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -141,6 +144,12 @@ private fun ProviderCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = OghColors.OnSurfaceMuted,
                     )
+                } else if (!supported) {
+                    Text(
+                        text = "Unavailable on this platform yet",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OghColors.OnSurfaceMuted,
+                    )
                 } else if (!isConnected) {
                     Text(
                         text = "Not connected",
@@ -168,6 +177,7 @@ private fun ProviderCard(
             } else {
                 Button(
                     onClick = onConnect,
+                    enabled = supported,
                     modifier = Modifier.semantics {
                         contentDescription = "Connect ${provider.displayName}"
                     },
@@ -176,6 +186,8 @@ private fun ProviderCard(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = providerColor,
                         contentColor = Color.White,
+                        disabledContainerColor = OghColors.SurfaceContainerHighest,
+                        disabledContentColor = OghColors.OnSurfaceMuted,
                     ),
                 ) {
                     Text("Connect", style = MaterialTheme.typography.labelMedium)

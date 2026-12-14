@@ -512,3 +512,35 @@ The default interface is deterministic regardless of the prior orientation.
 Users who disable the lock may see a portrait launch before the interface
 follows the device. Android 16 and newer can ignore orientation requests on
 large screens, so the preview must still be correct in a landscape interface.
+
+## ADR-019: Cross-platform desktop foundation with explicit capability gating
+
+Status: accepted
+
+### Context
+
+Extending Ogh to desktop platforms (Windows and Linux Wayland) requires a
+reusable JVM entry point, shared navigation, settings persistence, and native
+media-backend interfaces before platform-specific capture pipelines exist.
+Storing manual stream keys in plaintext on disk or presenting unsupported
+capture and OAuth buttons as working would violate Ogh's security and truth-in-UI
+invariants.
+
+### Decision
+
+Add a `:desktopApp` Compose Multiplatform (JVM) module sharing `shared/` UI,
+navigation (`OghNavigationState`), JSON codecs (`SettingsJsonCodec`,
+`DestinationJsonCodec`), `PlatformCapabilities`, and the `PlatformMediaBackend`
+contract. Persist only non-secret settings on desktop (`DesktopSettingsStore`
+in the OS config directory). Keep manual RTMP destinations in memory only
+(`DesktopDestinationStore`, `persistsAcrossRestarts = false`) until OS-backed
+secure credential storage is added, and wire `UnsupportedMediaBackend` so
+unsupported desktop capture, audio, OAuth, and live-streaming controls stay
+visibly disabled with clear status messaging.
+
+### Consequences
+
+Desktop startup, navigation, settings persistence, and media-backend lifecycle
+are verified in CI without OS-specific capture dependencies, while Android's
+`ScreenCaptureService` and Keystore storage remain untouched and manual stream
+keys are never written in plaintext on desktop.

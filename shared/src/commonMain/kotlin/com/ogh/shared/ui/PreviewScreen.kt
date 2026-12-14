@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.Destination
+import com.ogh.shared.domain.PlatformCapabilities
 import com.ogh.shared.domain.StreamState
 import com.ogh.shared.domain.StreamingStats
 import com.ogh.shared.domain.VideoSettings
@@ -84,6 +85,7 @@ data class PreviewUiState(
     val audioSettings: AudioSettings,
     val availableVideoSources: List<VideoSource>,
     val isSourceSwitching: Boolean = false,
+    val capabilities: PlatformCapabilities = PlatformCapabilities(),
 )
 
 private val ControlHeight = 56.dp
@@ -112,7 +114,12 @@ fun PreviewScreen(
     val isPaused = state.streamState == StreamState.PAUSED
     val isActive = state.streamState.locksConfiguration
     val isCamera = state.videoSettings.source.usesCamera
-    val cameraCount = state.availableVideoSources.count(VideoSource::usesCamera)
+    val capabilities = state.capabilities
+    val cameraCount = if (capabilities.hasCamera) {
+        state.availableVideoSources.count(VideoSource::usesCamera)
+    } else {
+        0
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useSingleControlRow = maxWidth > maxHeight
@@ -124,6 +131,7 @@ fun PreviewScreen(
                     audioSettings = state.audioSettings,
                     destinations = state.destinations,
                     cameraCount = cameraCount,
+                    capabilities = capabilities,
                     streamState = state.streamState,
                     isSourceSwitching = state.isSourceSwitching,
                     useSingleRow = useSingleControlRow,
@@ -181,12 +189,24 @@ fun PreviewScreen(
                             elapsedTime = if (isActive) state.stats.formattedTime else null,
                             bitrate = if (isActive) state.stats.formattedBitrate else null,
                         )
+                    } else if (!capabilities.supportsLiveStreaming) {
+                        SessionStatus(
+                            statusMessage = capabilities.unavailableStreamingReason
+                                ?: PlatformCapabilities.DESKTOP_CAPTURE_UNAVAILABLE,
+                            elapsedTime = null,
+                            bitrate = null,
+                        )
                     }
                 }
 
                 if (!isStreaming && !isPaused && !isPreparing) {
+                    val previewLabel = when {
+                        isCamera && cameraCount > 0 -> "Camera preview"
+                        capabilities.screenCaptureAvailable -> "Screen capture"
+                        else -> "Preview unavailable"
+                    }
                     Text(
-                        text = if (isCamera) "Camera preview" else "Screen capture",
+                        text = previewLabel,
                         style = MaterialTheme.typography.labelLarge,
                         color = Color.White,
                         modifier = Modifier
@@ -207,6 +227,7 @@ private fun PreviewControls(
     audioSettings: AudioSettings,
     destinations: List<Destination>,
     cameraCount: Int,
+    capabilities: PlatformCapabilities,
     streamState: StreamState,
     isSourceSwitching: Boolean,
     useSingleRow: Boolean,
@@ -234,6 +255,7 @@ private fun PreviewControls(
         SourceControls(
             selectedSource = selectedSource,
             cameraCount = cameraCount,
+            screenAvailable = capabilities.screenCaptureAvailable,
             enabled = canChangeSource,
             onSelectScreen = onSelectScreen,
             onSelectCamera = onSelectCamera,
@@ -241,16 +263,16 @@ private fun PreviewControls(
         SelectionButton(
             label = "Mic",
             icon = OghIcon.MICROPHONE,
-            selected = audioSettings.enableMicrophone,
-            enabled = !isPreparing,
+            selected = audioSettings.enableMicrophone && capabilities.microphoneAvailable,
+            enabled = !isPreparing && capabilities.microphoneAvailable,
             onClick = onToggleMicrophone,
             modifier = Modifier.weight(0.7f),
         )
         SelectionButton(
             label = "System Audio",
             icon = OghIcon.SPEAKER,
-            selected = audioSettings.enableSystemAudio,
-            enabled = !isPreparing,
+            selected = audioSettings.enableSystemAudio && capabilities.systemAudioAvailable,
+            enabled = !isPreparing && capabilities.systemAudioAvailable,
             onClick = onToggleSystemAudio,
             modifier = Modifier.weight(1.3f),
         )
@@ -259,7 +281,7 @@ private fun PreviewControls(
         ActionButtons(
             streamState = streamState,
             isLive = isLive,
-            canGoLive = enabledDestinations.isNotEmpty(),
+            canGoLive = enabledDestinations.isNotEmpty() && capabilities.supportsLiveStreaming,
             isPaused = isPaused,
             onStartStream = onStartStream,
             onRequestStop = { confirmStop = true },
@@ -387,6 +409,7 @@ private fun DestinationStrip(
 private fun RowScope.SourceControls(
     selectedSource: VideoSource,
     cameraCount: Int,
+    screenAvailable: Boolean,
     enabled: Boolean,
     onSelectScreen: () -> Unit,
     onSelectCamera: () -> Unit,
@@ -395,15 +418,15 @@ private fun RowScope.SourceControls(
     SelectionButton(
         label = "Screen",
         icon = OghIcon.SCREEN,
-        selected = selectedSource == VideoSource.SCREEN,
-        enabled = enabled,
+        selected = selectedSource == VideoSource.SCREEN && screenAvailable,
+        enabled = enabled && screenAvailable,
         onClick = onSelectScreen,
         modifier = Modifier.weight(1f),
     )
     SelectionButton(
         label = if (canFlip) "Flip Camera" else "Camera",
         icon = if (canFlip) OghIcon.FLIP_CAMERA else OghIcon.CAMERA,
-        selected = selectedSource.usesCamera,
+        selected = selectedSource.usesCamera && cameraCount > 0,
         enabled = enabled && cameraCount > 0,
         onClick = onSelectCamera,
         modifier = Modifier.weight(1.3f),

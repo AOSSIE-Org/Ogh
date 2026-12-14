@@ -38,6 +38,7 @@ fun DestinationsScreen(
     onBack: () -> Unit,
     onAddDestination: () -> Unit,
     onEditDestination: (String) -> Unit,
+    storageNotice: String? = null,
 ) {
     var deleteTarget by remember { mutableStateOf<Destination?>(null) }
 
@@ -84,41 +85,64 @@ fun DestinationsScreen(
             }
         },
     ) { innerPadding ->
-        if (destinations.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(48.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            if (!storageNotice.isNullOrBlank()) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    ),
+                ) {
                     Text(
-                        text = "No destinations yet",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = storageNotice,
+                        style = MaterialTheme.typography.bodySmall,
                         color = OghColors.OnSurfaceMuted,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Tap + Add to configure your first RTMP endpoint",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = OghColors.OnSurfaceMuted,
+                        modifier = Modifier.padding(14.dp),
                     )
                 }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.padding(innerPadding),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(destinations, key = { it.id }) { dest ->
-                    DestinationCard(
-                        destination = dest,
-                        onToggle = { onToggleDestination(dest.id) },
-                        onEdit = { onEditDestination(dest.id) },
-                        onDelete = { deleteTarget = dest },
-                    )
+            if (destinations.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "No destinations yet",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = OghColors.OnSurfaceMuted,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Tap + Add to configure your first RTMP endpoint",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = OghColors.OnSurfaceMuted,
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(destinations, key = { it.id }) { dest ->
+                        DestinationCard(
+                            destination = dest,
+                            onToggle = { onToggleDestination(dest.id) },
+                            onEdit = { onEditDestination(dest.id) },
+                            onDelete = { deleteTarget = dest },
+                        )
+                    }
                 }
             }
         }

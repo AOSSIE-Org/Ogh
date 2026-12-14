@@ -34,13 +34,20 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses || true
 
-      - name: Test, lint, and build Android APK
+      - name: Test, lint, and build Android APK and desktop module
         run: >-
           ./gradlew
           :shared:jvmTest
+          :desktopApp:test
           :androidApp:testDebugUnitTest
           :androidApp:lintDebug
           :androidApp:assembleDebug
+
+      - name: Smoke-test and package desktop foundation
+        run: >-
+          ./gradlew
+          :desktopApp:run --args="--smoke-test"
+          :desktopApp:createDistributable
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v7

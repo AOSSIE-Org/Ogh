@@ -25,6 +25,9 @@ data class AboutUiState(
     val platform: String,
     val minimumPlatform: String,
     val repositoryUrl: String,
+    val tagline: String = "Open-source mobile live streaming",
+    val privacySummary: String =
+        "Ogh stores streaming credentials only on this device using Android Keystore encryption. Connecting YouTube grants Ogh permission to identify your channel and manage broadcasts you create. Ogh does not operate an analytics, advertising, account, or media-relay service.",
 )
 
 @Composable
@@ -79,7 +82,7 @@ fun AboutScreen(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Open-source mobile live streaming",
+                    text = state.tagline,
                     style = MaterialTheme.typography.bodyLarge,
                     color = OghColors.OnSurfaceMuted,
                 )
@@ -154,7 +157,7 @@ fun AboutScreen(
                 ),
             ) {
                 Text(
-                    text = "Ogh stores streaming credentials only on this device using Android Keystore encryption. Connecting YouTube grants Ogh permission to identify your channel and manage broadcasts you create. Ogh does not operate an analytics, advertising, account, or media-relay service.",
+                    text = state.privacySummary,
                     style = MaterialTheme.typography.bodyMedium,
                     color = OghColors.OnSurfaceMuted,
                     modifier = Modifier.padding(18.dp),

@@ -96,8 +96,9 @@ Nix is the supported project environment:
 
 ```bash
 nix develop
-./gradlew :shared:jvmTest :androidApp:testDebugUnitTest
+./gradlew :shared:jvmTest :desktopApp:test :androidApp:testDebugUnitTest
 ./gradlew :androidApp:lintDebug :androidApp:assembleDebug
+./gradlew :desktopApp:run --args="--smoke-test"
 ```
 
 For the end-to-end suite, start an emulator or connect a device, install the
@@ -114,15 +115,20 @@ dedicated test accounts and an appropriately configured device.
 
 ## Architecture
 
-Ogh has two Gradle modules:
+Ogh has three Gradle modules:
 
 - `shared/`: Compose Multiplatform screens, theme, navigation model, in-app
-  brand mark, domain models, destination state, endpoint planning, and RTMP
-  validation. Its common code imports no Android APIs and is compiled for both
-  Android and JVM.
+  brand mark, domain models, platform capability and media backend contracts,
+  shared JSON codecs, destination state, endpoint planning, and RTMP validation.
+  Its common code imports no Android APIs and is compiled for both Android and
+  JVM.
 - `androidApp/`: the Android entry point and lifecycle-aware UI adapter, capture
   service, permissions, persistence, OAuth, provider clients, and launcher or
   notification resources.
+- `desktopApp/`: the Compose Desktop (JVM) foundation providing application
+  lifecycle, shared navigation, atomic local settings persistence, session-only
+  manual destination handling, and explicit capability gating for upcoming
+  native Windows and Linux capture backends.
 
 The bound capture service uses one RootEncoder pipeline for camera preview and
 live encoding; `MultiStream` publishes that one feed to each enabled

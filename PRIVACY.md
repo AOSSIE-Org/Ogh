@@ -33,9 +33,14 @@ including its Limited Use requirements.
 ## Local storage and security
 
 OAuth access tokens, refresh tokens, channel identifiers, and manual streaming
-credentials are stored only on the user's device. Sensitive values are
+credentials on Android are stored only on the user's device. Sensitive values are
 encrypted with AES-256-GCM using a non-exportable key in Android Keystore. Ogh
 does not place tokens or stream keys in diagnostics or application logs.
+
+On desktop foundation builds, non-secret preferences (video, audio, and stream
+metadata settings) are saved locally in the user's OS configuration directory
+(`app_settings.json`). Manual RTMP destinations and stream keys are kept in
+memory for the active session only and are never written in plaintext to disk.
 
 Video, audio, and stream-metadata preferences are stored in private Android
 DataStore files. If the user chooses a custom pause image, Ogh stores a

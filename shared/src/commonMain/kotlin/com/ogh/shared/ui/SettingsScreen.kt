@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.LatencyMode
+import com.ogh.shared.domain.PlatformCapabilities
 import com.ogh.shared.domain.PrivacyStatus
 import com.ogh.shared.domain.Resolution
 import com.ogh.shared.domain.StreamMetadata
@@ -84,6 +85,7 @@ fun SettingsScreen(
     onAddDestination: () -> Unit,
     onNavigateAccounts: () -> Unit,
     onConnectProvider: (StreamingProvider) -> Unit,
+    capabilities: PlatformCapabilities = PlatformCapabilities(),
 ) {
     val hasDestinations = destinations.isNotEmpty()
     val enabledDestinations = destinations.count(Destination::enabled)
@@ -121,6 +123,7 @@ fun SettingsScreen(
                 )
             } else {
                 ConnectPlatformsCard(
+                    supportedProviders = capabilities.supportedProviders,
                     onConnectProvider = onConnectProvider,
                     onAddDestination = onAddDestination,
                 )
@@ -129,6 +132,8 @@ fun SettingsScreen(
             NavigationCard(
                 destinationCount = destinations.size,
                 enabledDestinationCount = enabledDestinations,
+                supportedProviders = capabilities.supportedProviders,
+                supportsSecureCredentialPersistence = capabilities.supportsSecureCredentialPersistence,
                 onNavigateAccounts = onNavigateAccounts,
                 onNavigateDestinations = if (hasDestinations) {
                     onNavigateDestinations
@@ -150,22 +155,26 @@ fun SettingsScreen(
                     current = videoSettings.bitrate,
                     onChanged = { onVideoSettingsChanged(videoSettings.copy(bitrate = it)) },
                 )
-                ToggleSetting(
-                    label = "Lock Orientation",
-                    description = "Keep the app in portrait",
-                    checked = videoSettings.lockOrientation,
-                    onChanged = {
-                        onVideoSettingsChanged(videoSettings.copy(lockOrientation = it))
-                    },
-                )
-                ToggleSetting(
-                    label = "Keep Screen Awake",
-                    description = "Prevent the display from sleeping during a stream",
-                    checked = videoSettings.keepScreenAwake,
-                    onChanged = {
-                        onVideoSettingsChanged(videoSettings.copy(keepScreenAwake = it))
-                    },
-                )
+                if (capabilities.supportsOrientationLock) {
+                    ToggleSetting(
+                        label = "Lock Orientation",
+                        description = "Keep the app in portrait",
+                        checked = videoSettings.lockOrientation,
+                        onChanged = {
+                            onVideoSettingsChanged(videoSettings.copy(lockOrientation = it))
+                        },
+                    )
+                }
+                if (capabilities.supportsKeepScreenAwake) {
+                    ToggleSetting(
+                        label = "Keep Screen Awake",
+                        description = "Prevent the display from sleeping during a stream",
+                        checked = videoSettings.keepScreenAwake,
+                        onChanged = {
+                            onVideoSettingsChanged(videoSettings.copy(keepScreenAwake = it))
+                        },
+                    )
+                }
                 HorizontalDivider(color = OghColors.Outline)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Pause image", style = MaterialTheme.typography.bodyMedium)
@@ -179,7 +188,10 @@ fun SettingsScreen(
                         color = OghColors.OnSurfaceMuted,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onChoosePauseImage) {
+                        OutlinedButton(
+                            onClick = onChoosePauseImage,
+                            enabled = capabilities.supportsPauseImagePicker,
+                        ) {
                             Text("Choose Image")
                         }
                         if (videoSettings.pauseImageUri != null) {
@@ -189,7 +201,11 @@ fun SettingsScreen(
                         }
                     }
                     Text(
-                        text = "Hide Video replaces only the picture; audio remains live.",
+                        text = if (capabilities.supportsPauseImagePicker) {
+                            "Hide Video replaces only the picture; audio remains live."
+                        } else {
+                            "Custom pause image selection is not available on this platform yet."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = OghColors.OnSurfaceMuted,
                     )
@@ -258,6 +274,7 @@ private fun StreamDetailsCard(
 
 @Composable
 private fun ConnectPlatformsCard(
+    supportedProviders: Set<StreamingProvider>,
     onConnectProvider: (StreamingProvider) -> Unit,
     onAddDestination: () -> Unit,
 ) {
@@ -272,7 +289,11 @@ private fun ConnectPlatformsCard(
         ) {
             Text("Connect a platform", style = MaterialTheme.typography.titleMedium)
             Text(
-                text = "Connect YouTube or Twitch, or add a manual RTMP destination to begin.",
+                text = if (supportedProviders.isEmpty()) {
+                    "Platform sign-in is unavailable on this platform yet. Add a manual RTMP destination to begin."
+                } else {
+                    "Connect YouTube or Twitch, or add a manual RTMP destination to begin."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = OghColors.OnSurfaceMuted,
             )
@@ -281,8 +302,10 @@ private fun ConnectPlatformsCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 StreamingProvider.entries.forEach { provider ->
+                    val supported = provider in supportedProviders
                     Button(
                         onClick = { onConnectProvider(provider) },
+                        enabled = supported,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 56.dp)
@@ -292,6 +315,7 @@ private fun ConnectPlatformsCard(
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = OghColors.SurfaceContainerHighest,
+                            disabledContainerColor = OghColors.SurfaceContainerHighest.copy(alpha = 0.45f),
                         ),
                     ) {
                         ProviderLogo(provider, size = 28.dp)
@@ -313,6 +337,8 @@ private fun ConnectPlatformsCard(
 private fun NavigationCard(
     destinationCount: Int,
     enabledDestinationCount: Int,
+    supportedProviders: Set<StreamingProvider>,
+    supportsSecureCredentialPersistence: Boolean,
     onNavigateAccounts: () -> Unit,
     onNavigateDestinations: () -> Unit,
 ) {
@@ -323,14 +349,19 @@ private fun NavigationCard(
     ) {
         SettingsNavigationRow(
             label = "Platforms",
-            subtitle = "Connect YouTube or Twitch",
+            subtitle = if (supportedProviders.isEmpty()) {
+                "Unavailable on this platform yet"
+            } else {
+                "Connect YouTube or Twitch"
+            },
             onClick = onNavigateAccounts,
         )
         HorizontalDivider(Modifier.padding(horizontal = 16.dp), 0.5.dp, OghColors.Outline)
         SettingsNavigationRow(
             label = "Destinations",
             subtitle = when {
-                destinationCount == 0 -> "Add a streaming destination"
+                destinationCount == 0 && supportsSecureCredentialPersistence -> "Add a streaming destination"
+                destinationCount == 0 -> "Add a session-only RTMP destination"
                 enabledDestinationCount == 1 -> "1 enabled of $destinationCount"
                 else -> "$enabledDestinationCount enabled of $destinationCount"
             },

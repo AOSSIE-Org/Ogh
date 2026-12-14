@@ -57,13 +57,14 @@ import com.ogh.shared.ui.PreviewUiState
 import com.ogh.shared.ui.DestinationFormScreen
 import com.ogh.shared.ui.DestinationsScreen
 import com.ogh.shared.ui.SettingsScreen
-import com.ogh.shared.ui.navigation.NavTab
 import com.ogh.shared.ui.navigation.OghNavigationBar
+import com.ogh.shared.ui.navigation.OghNavigationState
 import com.ogh.shared.ui.navigation.Screen
 import com.ogh.shared.ui.theme.OghTheme
 import com.ogh.shared.domain.StreamingProvider
 import com.ogh.shared.domain.DestinationType
 import com.ogh.shared.domain.AudioSettings
+import com.ogh.shared.domain.PlatformCapabilities
 import com.ogh.shared.domain.StreamState
 import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
@@ -99,9 +100,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private var currentScreen by mutableStateOf(Screen.PREVIEW)
-    private var previousRootScreen by mutableStateOf(Screen.PREVIEW)
-    private var editDestinationId by mutableStateOf<String?>(null)
+    private var navState by mutableStateOf(OghNavigationState())
     private var previewServiceBound = false
     private var previewServiceReady by mutableStateOf(false)
     private var pendingCameraSource: VideoSource? = null
@@ -355,12 +354,15 @@ class MainActivity : ComponentActivity() {
         tokenManager = TokenManager(applicationContext)
         oauthManager = OAuthManager(applicationContext, tokenManager)
         tokenManager.accounts.value.keys.forEach(viewModel::addProviderDestination)
-        currentScreen = if (viewModel.destinationRepository.destinations.value.isEmpty()) {
+        val initialRoot = if (viewModel.destinationRepository.destinations.value.isEmpty()) {
             Screen.SETTINGS
         } else {
             Screen.PREVIEW
         }
-        previousRootScreen = currentScreen
+        navState = navState.copy(
+            currentScreen = initialRoot,
+            previousRootScreen = initialRoot,
+        )
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -392,25 +394,21 @@ class MainActivity : ComponentActivity() {
             val connectedAccounts by tokenManager.accounts.collectAsStateWithLifecycle()
 
             LaunchedEffect(destinations.isEmpty(), streamState) {
-                when {
-                    streamState.locksConfiguration -> currentScreen = Screen.PREVIEW
-                    destinations.isEmpty() && currentScreen == Screen.PREVIEW -> {
-                        currentScreen = Screen.SETTINGS
-                    }
+                navState = when {
+                    streamState.locksConfiguration -> navState.copy(currentScreen = Screen.PREVIEW)
+                    else -> navState.syncWithDestinations(
+                        hasDestinations = destinations.isNotEmpty(),
+                        settingsLoaded = true,
+                    )
                 }
             }
 
             OghTheme {
-                val showNavigationBar = !streamState.locksConfiguration && currentScreen in setOf(
-                    Screen.PREVIEW,
-                    Screen.SETTINGS,
-                    Screen.ABOUT,
-                )
+                val showNavigationBar = !streamState.locksConfiguration && navState.showNavigationBar
 
                 // Handle system back gesture / button properly
                 BackHandler(
-                    enabled = currentScreen != Screen.PREVIEW &&
-                        !(currentScreen == Screen.SETTINGS && destinations.isEmpty()),
+                    enabled = navState.isBackEnabled(hasDestinations = destinations.isNotEmpty()),
                 ) {
                     navigateBack()
                 }
@@ -419,22 +417,14 @@ class MainActivity : ComponentActivity() {
                     bottomBar = {
                         if (showNavigationBar) {
                             OghNavigationBar(
-                                currentScreen = currentScreen,
+                                currentScreen = navState.currentScreen,
                                 canNavigateToStream = destinations.isNotEmpty(),
                                 onTabSelected = { tab ->
-                                    if (!streamState.locksConfiguration) {
-                                        val targetScreen = when (tab) {
-                                            NavTab.STREAM -> Screen.PREVIEW
-                                            NavTab.SETTINGS -> Screen.SETTINGS
-                                            NavTab.ABOUT -> Screen.ABOUT
-                                        }
-                                        if (targetScreen != currentScreen) {
-                                            if (targetScreen == Screen.ABOUT) {
-                                                previousRootScreen = currentScreen
-                                            }
-                                            currentScreen = targetScreen
-                                        }
-                                    }
+                                    navState = navState.selectTab(
+                                        tab = tab,
+                                        streamState = streamState,
+                                        hasDestinations = destinations.isNotEmpty(),
+                                    )
                                 },
                             )
                         }
@@ -446,7 +436,7 @@ class MainActivity : ComponentActivity() {
                             .padding(innerPadding)
                             .consumeWindowInsets(innerPadding),
                     ) {
-                        when (currentScreen) {
+                        when (navState.currentScreen) {
                             Screen.PREVIEW -> PreviewScreen(
                                 state = PreviewUiState(
                                     streamState = streamState,
@@ -457,6 +447,9 @@ class MainActivity : ComponentActivity() {
                                     audioSettings = audioSettings,
                                     availableVideoSources = availableVideoSources,
                                     isSourceSwitching = isSourceSwitching,
+                                    capabilities = PlatformCapabilities(
+                                        availableVideoSources = availableVideoSources,
+                                    ),
                                 ),
                                 previewContent = { modifier ->
                                     StreamPreview(
@@ -482,10 +475,9 @@ class MainActivity : ComponentActivity() {
                                 onToggleDestination = viewModel::toggleDestination,
                                 onDeleteDestination = viewModel::removeDestination,
                                 onBack = { navigateBack() },
-                                onAddDestination = { currentScreen = Screen.ADD_DESTINATION },
+                                onAddDestination = { navigateToConfiguration(Screen.ADD_DESTINATION) },
                                 onEditDestination = { id ->
-                                    editDestinationId = id
-                                    currentScreen = Screen.EDIT_DESTINATION
+                                    navState = navState.openEditDestination(id, streamState)
                                 },
                             )
                             Screen.ADD_DESTINATION -> DestinationFormScreen(
@@ -495,7 +487,7 @@ class MainActivity : ComponentActivity() {
                                 onBack = { navigateBack() },
                             )
                             Screen.EDIT_DESTINATION -> DestinationFormScreen(
-                                existing = editDestinationId?.let(viewModel.destinationRepository::getById),
+                                existing = navState.editDestinationId?.let(viewModel.destinationRepository::getById),
                                 onSubmit = { existing, name, url, key, colorHex ->
                                     if (existing == null) {
                                         "Destination not found"
@@ -610,28 +602,12 @@ class MainActivity : ComponentActivity() {
      * Forms return to Destinations; configuration children return to Settings.
      */
     private fun navigateBack() {
-        currentScreen = when (currentScreen) {
-            Screen.ADD_DESTINATION, Screen.EDIT_DESTINATION -> Screen.DESTINATIONS
-            Screen.DESTINATIONS, Screen.ACCOUNTS -> Screen.SETTINGS
-            Screen.ABOUT -> if (viewModel.destinationRepository.count() > 0 && previousRootScreen != Screen.ABOUT) {
-                previousRootScreen
-            } else {
-                Screen.SETTINGS
-            }
-            Screen.SETTINGS -> if (viewModel.destinationRepository.count() > 0) {
-                Screen.PREVIEW
-            } else {
-                Screen.SETTINGS
-            }
-            Screen.PREVIEW -> Screen.PREVIEW
-        }
+        navState = navState.navigateBack(hasDestinations = viewModel.destinationRepository.count() > 0)
     }
 
     /** Keeps session-affecting setup immutable from preparation through stop. */
     private fun navigateToConfiguration(screen: Screen) {
-        if (!viewModel.streamState.value.locksConfiguration) {
-            currentScreen = screen
-        }
+        navState = navState.navigateToConfiguration(screen, viewModel.streamState.value)
     }
 
     private fun onMicrophoneToggleRequested() {

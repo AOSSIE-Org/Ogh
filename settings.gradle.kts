@@ -1,6 +1,7 @@
 rootProject.name = "Ogh"
 
 include(":androidApp")
+include(":desktopApp")
 include(":shared")
 
 pluginManagement {

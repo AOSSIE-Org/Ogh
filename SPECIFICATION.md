@@ -783,7 +783,32 @@ following dependency order:
 
 This sequence describes the existing repository; it is not a milestone plan.
 
-## 16. Change control
+## 16. Desktop application foundation
+
+The `:desktopApp` module provides the Compose Multiplatform (JVM) desktop entry
+point sharing `shared/src/commonMain` screens, `OghNavigationState`,
+`SettingsJsonCodec`, `DestinationJsonCodec`, `PlatformCapabilities`, and
+`PlatformMediaBackend`.
+
+- **Capabilities and gating:** Desktop builds start with
+  `PlatformCapabilities.desktopFoundation()` and `UnsupportedMediaBackend`.
+  Screen capture, camera capture, microphone, system audio, Go Live, provider
+  OAuth sign-in, orientation lock, keep-screen-awake, and custom pause-image
+  picking remain explicitly disabled/unavailable until platform capture and OS
+  credential backends are implemented.
+- **Persistence and security:** `DesktopSettingsStore` persists non-secret
+  `AppSettings` atomically as JSON in the user config directory
+  (`%APPDATA%\Ogh\app_settings.json` on Windows or `$XDG_CONFIG_HOME/ogh/app_settings.json`
+  / `~/.config/ogh/app_settings.json` on Linux). `DesktopDestinationStore`
+  holds manual RTMP destinations strictly in memory for the current session and
+  never writes plaintext stream keys to disk.
+- **Lifecycle and verification:** `DesktopAppController` manages initialization,
+  serialized settings writes, navigation, permission checks via
+  `PlatformMediaBackend.checkCapturePermissions`, and resource teardown on
+  window close. Running `:desktopApp:run --args="--smoke-test"` verifies headless
+  startup, persistence, capability gating, and shutdown.
+
+## 17. Change control
 
 User-visible behavior changes update README, this specification, privacy, OAuth
 setup, or changelog as applicable. A choice that constrains later architecture

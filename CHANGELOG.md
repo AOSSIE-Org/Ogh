@@ -7,6 +7,12 @@ Notable user-visible changes are recorded here. The format follows
 
 ### Added
 
+- Added the `:desktopApp` Compose Multiplatform (JVM) desktop application
+  foundation sharing `shared/` UI, navigation, JSON codecs,
+  `PlatformCapabilities`, and the `PlatformMediaBackend` interface, with
+  atomic local settings persistence, session-only manual RTMP destinations,
+  explicit gating for unimplemented capture/OAuth features, and a headless
+  `--smoke-test` CI gate.
 - Full-frame screen, back-camera, and front-camera source selection.
 - A live pause slate that keeps audio and RTMP connections active; users can
   show the Ogh logo or choose a local image.
