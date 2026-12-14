@@ -552,8 +552,9 @@ the user's token and no secret.
 - `RtmpValidator`.
 
 It imports no Android API and is compiled for Android and JVM. There is one
-destination model: `Destination`. The JVM target is a portability compilation
-and test boundary, not a separately shipped desktop application.
+destination model: `Destination`. The JVM target serves as a portability
+compilation and test boundary, and the `:desktopApp` module ships the desktop
+foundation described in section 16.
 
 ### 8.2 Storage separation
 
@@ -714,7 +715,9 @@ public identifiers and are unrelated to release-signing secrets.
 The implemented application has no hosted backend, Ogh identity, media relay,
 recording, chat, scene graph, overlays, picture-in-picture camera composition,
 multi-camera composition, adaptive bitrate controller, automatic network
-handoff, desktop/iOS binary, or unattended restart after process death.
+handoff, iOS binary, or unattended restart after process death. Desktop
+capture, audio, live streaming, and provider OAuth remain unavailable in the
+desktop foundation (section 16).
 
 These are boundaries, not a roadmap. Code, models, permissions, dependencies,
 and documentation must not imply that an absent capability exists.

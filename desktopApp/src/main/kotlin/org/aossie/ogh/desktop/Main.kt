@@ -1,7 +1,11 @@
 package org.aossie.ogh.desktop
 
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
@@ -11,6 +15,7 @@ import com.ogh.shared.ui.navigation.NavTab
 import com.ogh.shared.ui.navigation.Screen
 import java.awt.Dimension
 import java.nio.file.Files
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 fun main(args: Array<String>) {
@@ -23,14 +28,22 @@ fun main(args: Array<String>) {
     val buildInfo = DesktopBuildInfo.load()
 
     application {
+        val uiScope = rememberCoroutineScope()
+        var isClosing by remember { mutableStateOf(false) }
+
         LaunchedEffect(controller) {
             controller.initialize()
         }
 
         Window(
             onCloseRequest = {
-                controller.shutdownBlocking()
-                exitApplication()
+                if (!isClosing) {
+                    isClosing = true
+                    uiScope.launch {
+                        controller.shutdown()
+                        exitApplication()
+                    }
+                }
             },
             title = "Ogh",
             state = rememberWindowState(width = 1040.dp, height = 740.dp),

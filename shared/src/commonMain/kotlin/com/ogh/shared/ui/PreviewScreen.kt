@@ -202,7 +202,8 @@ fun PreviewScreen(
                 if (!isStreaming && !isPaused && !isPreparing) {
                     val previewLabel = when {
                         isCamera && cameraCount > 0 -> "Camera preview"
-                        capabilities.screenCaptureAvailable -> "Screen capture"
+                        state.videoSettings.source == VideoSource.SCREEN &&
+                            capabilities.screenCaptureAvailable -> "Screen capture"
                         else -> "Preview unavailable"
                     }
                     Text(

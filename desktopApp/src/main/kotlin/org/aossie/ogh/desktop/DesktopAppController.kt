@@ -23,6 +23,8 @@ import com.ogh.shared.ui.navigation.Screen
 import com.ogh.shared.validation.RtmpValidator
 import java.util.Properties
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.logging.Level
+import java.util.logging.Logger
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +34,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -129,22 +130,29 @@ class DesktopAppController(
         }
     }
 
-    /** Releases capture resources and flushes any pending non-secret settings on exit. */
+    /** Releases capture resources and flushes loaded non-secret settings on exit. */
     suspend fun shutdown() {
         if (!closed.compareAndSet(false, true)) return
-        if (_streamState.value.locksConfiguration) {
-            mediaBackend.stopSession()
+        try {
+            if (_streamState.value.locksConfiguration) {
+                runCatching { mediaBackend.stopSession() }
+                    .onFailure {
+                        LOGGER.log(Level.WARNING, "Failed to stop desktop media session", it)
+                    }
+            }
+            if (_settingsLoaded.value) {
+                persistenceMutex.withLock {
+                    runCatching { settingsStore.save(currentSettingsSnapshot()) }
+                        .onFailure {
+                            LOGGER.log(Level.WARNING, "Failed to flush desktop settings on exit", it)
+                        }
+                }
+            }
+        } finally {
+            mediaBackend.setListener(null)
+            mediaBackend.close()
+            scope.cancel()
         }
-        mediaBackend.setListener(null)
-        mediaBackend.close()
-        persistenceMutex.withLock {
-            settingsStore.save(currentSettingsSnapshot())
-        }
-        scope.cancel()
-    }
-
-    fun shutdownBlocking() {
-        runBlocking { shutdown() }
     }
 
     // --- Navigation ---
@@ -186,6 +194,7 @@ class DesktopAppController(
         key: String,
         colorHex: String = Destination.DEFAULT_COLOR_HEX,
     ): String? {
+        if (!_settingsLoaded.value) return SETTINGS_LOADING_MESSAGE
         if (_streamState.value.locksConfiguration) return CONFIGURATION_LOCKED_MESSAGE
         val error = RtmpValidator.validateDestination(url, key, name)
         if (error != null) return error
@@ -208,6 +217,7 @@ class DesktopAppController(
         key: String,
         colorHex: String,
     ): String? {
+        if (!_settingsLoaded.value) return SETTINGS_LOADING_MESSAGE
         if (_streamState.value.locksConfiguration) return CONFIGURATION_LOCKED_MESSAGE
         val error = RtmpValidator.validateDestination(url, key, name)
         if (error != null) return error
@@ -225,25 +235,25 @@ class DesktopAppController(
     }
 
     fun removeDestination(id: String) {
-        if (_streamState.value.locksConfiguration) return
+        if (!_settingsLoaded.value || _streamState.value.locksConfiguration) return
         destinationRepository.removeDestination(id)
     }
 
     fun toggleDestination(id: String) {
-        if (_streamState.value.locksConfiguration) return
+        if (!_settingsLoaded.value || _streamState.value.locksConfiguration) return
         destinationRepository.toggleEnabled(id)
     }
 
     // --- Settings ---
 
     fun updateVideoSettings(settings: VideoSettings) {
-        if (_streamState.value.locksConfiguration) return
+        if (!_settingsLoaded.value || _streamState.value.locksConfiguration) return
         _videoSettings.value = settings
         persistSettingsAsync()
     }
 
     fun updateStreamMetadata(metadata: StreamMetadata) {
-        if (_streamState.value.locksConfiguration) return
+        if (!_settingsLoaded.value || _streamState.value.locksConfiguration) return
         _streamMetadata.value = metadata
         persistSettingsAsync()
     }
@@ -462,7 +472,8 @@ class DesktopAppController(
         val snapshot = currentSettingsSnapshot()
         scope.launch {
             persistenceMutex.withLock {
-                settingsStore.save(snapshot)
+                runCatching { settingsStore.save(snapshot) }
+                    .onFailure { LOGGER.log(Level.WARNING, "Failed to persist desktop settings", it) }
             }
         }
     }
@@ -476,6 +487,8 @@ class DesktopAppController(
 
     private companion object {
         const val CONFIGURATION_LOCKED_MESSAGE = "Stop streaming to change setup."
+        const val SETTINGS_LOADING_MESSAGE = "Settings are still loading. Try again in a moment."
         val LIVE_STATES = setOf(StreamState.STREAMING, StreamState.PAUSED)
+        val LOGGER: Logger = Logger.getLogger(DesktopAppController::class.java.name)
     }
 }

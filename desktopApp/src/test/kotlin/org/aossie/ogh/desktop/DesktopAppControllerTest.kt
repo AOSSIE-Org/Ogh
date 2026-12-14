@@ -5,6 +5,7 @@ import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.PlatformCapabilities
 import com.ogh.shared.domain.Resolution
+import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.StreamState
 import com.ogh.shared.domain.StreamingProvider
 import com.ogh.shared.domain.VideoSettings
@@ -14,6 +15,7 @@ import com.ogh.shared.media.MediaPermissionState
 import com.ogh.shared.media.PlatformMediaBackend
 import com.ogh.shared.ui.navigation.NavTab
 import com.ogh.shared.ui.navigation.Screen
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -134,6 +136,68 @@ class DesktopAppControllerTest {
     }
 
     @Test
+    fun earlyMutationsAndShutdownBeforeLoad_doNotOverwritePersistedSettings() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val persisted = AppSettings(
+                videoSettings = VideoSettings(resolution = Resolution.UHD_2160, fps = 60),
+                streamMetadata = StreamMetadata(title = "Saved Title"),
+            )
+            val store = InMemorySettingsStore(saved = persisted)
+            val controller = DesktopAppController(
+                settingsStore = store,
+                destinationStore = DesktopDestinationStore(),
+                mainDispatcher = dispatcher,
+            )
+
+            assertFalse(controller.settingsLoaded.value)
+            assertNotNull(controller.addDestination("Early", "rtmp://127.0.0.1/live", "key"))
+            controller.updateVideoSettings(VideoSettings(resolution = Resolution.LOW_360))
+            controller.updateStreamMetadata(StreamMetadata(title = "Overwritten"))
+
+            controller.shutdown()
+            assertEquals(persisted, store.saved)
+            assertEquals(0, store.saveCount)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun shutdown_whenSaveFails_stillReleasesBackendResources() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val backend = FakeDesktopMediaBackend(MediaPermissionState.Granted)
+            val failingStore = object : AppSettingsStore {
+                override suspend fun load(): AppSettings = AppSettings()
+                override suspend fun save(settings: AppSettings) {
+                    throw IOException("Read-only config directory")
+                }
+            }
+            val controller = DesktopAppController(
+                settingsStore = failingStore,
+                destinationStore = DesktopDestinationStore(),
+                mediaBackend = backend,
+                mainDispatcher = dispatcher,
+            )
+
+            controller.initialize()
+            assertNull(controller.addDestination("Ingest", "rtmps://ingest.example/live", "abc"))
+            controller.startStream()
+            advanceUntilIdle()
+            assertEquals(StreamState.STREAMING, controller.streamState.value)
+
+            controller.shutdown()
+            assertTrue(backend.stopped)
+            assertTrue(backend.closed)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun openableWebUrl_acceptsOnlyHttpAndHttpsWithHost() {
         assertTrue(isOpenableWebUrl("https://github.com/AOSSIE-Org/Ogh"))
         assertTrue(isOpenableWebUrl("https://github.com/AOSSIE-Org/Ogh/issues"))
@@ -142,10 +206,13 @@ class DesktopAppControllerTest {
         assertFalse(isOpenableWebUrl("javascript:alert(1)"))
     }
 
-    private class InMemorySettingsStore : AppSettingsStore {
-        var saved: AppSettings = AppSettings()
+    private class InMemorySettingsStore(
+        var saved: AppSettings = AppSettings(),
+    ) : AppSettingsStore {
+        var saveCount: Int = 0
         override suspend fun load(): AppSettings = saved
         override suspend fun save(settings: AppSettings) {
+            saveCount++
             saved = settings
         }
     }

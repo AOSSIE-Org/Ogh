@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,9 +46,23 @@ fun DesktopApp(
     val audioSettings by controller.audioSettings.collectAsState()
     val streamMetadata by controller.streamMetadata.collectAsState()
     val capabilities by controller.capabilities.collectAsState()
+    val settingsLoaded by controller.settingsLoaded.collectAsState()
     val navState by controller.navState.collectAsState()
 
     OghTheme {
+        if (!settingsLoaded) {
+            Scaffold { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+            return@OghTheme
+        }
         val showNavigationBar = !streamState.locksConfiguration && navState.showNavigationBar
         Scaffold(
             bottomBar = {
