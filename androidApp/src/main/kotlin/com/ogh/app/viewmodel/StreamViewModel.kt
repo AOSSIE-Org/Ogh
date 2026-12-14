@@ -16,6 +16,7 @@ import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.OverlayPosition
 import com.ogh.shared.domain.SceneOverlay
 import com.ogh.shared.domain.SceneOverlays
+import com.ogh.shared.domain.SceneTransition
 import com.ogh.shared.domain.Scene
 import com.ogh.shared.domain.SceneCollection
 import com.ogh.shared.domain.SceneNames
@@ -79,6 +80,10 @@ class StreamViewModel(
 
     /** The user's scenes. The active scene's source always equals [videoSettings]' source. */
     private val _scenes = MutableStateFlow(SceneCollection.default(_videoSettings.value.source))
+
+    /** How a live session changes between scenes; changeable only outside a session. */
+    private val _transition = MutableStateFlow(SceneTransition())
+    val transition: StateFlow<SceneTransition> = _transition.asStateFlow()
     val scenes: StateFlow<SceneCollection> = _scenes.asStateFlow()
 
     /** Layers of the scene the pipeline shows whose content could not be loaded. */
@@ -281,7 +286,8 @@ class StreamViewModel(
         viewModelScope.launch {
             try {
                 val revision = overlayRevision.incrementAndGet()
-                withContext(pipelineDispatcher) { service.setSceneOverlays(scene.overlays, revision) }
+                val transition = _transition.value
+                withContext(pipelineDispatcher) { service.setSceneOverlays(scene.overlays, revision, transition) }
                 if (_streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED)) {
                     _scenes.value = _scenes.value.selected(id)
                     refreshLayerWarning()
@@ -464,6 +470,13 @@ class StreamViewModel(
     }
 
     /** Updates global metadata used for every supported provider broadcast. */
+    /** Sets the transition used for scene selections during a session. */
+    fun updateTransition(transition: SceneTransition) {
+        if (_streamState.value.locksConfiguration) return
+        _transition.value = transition
+        persistSettings()
+    }
+
     fun updateStreamMetadata(metadata: StreamMetadata) {
         if (_streamState.value.locksConfiguration) return
         _streamMetadata.value = metadata
@@ -476,6 +489,7 @@ class StreamViewModel(
         _audioSettings.value = settings.audioSettings
         _streamMetadata.value = settings.streamMetadata
         _scenes.value = settings.scenes
+        _transition.value = settings.transition
         refreshLayerWarning()
         pushActiveOverlays()
     }
@@ -486,6 +500,7 @@ class StreamViewModel(
             audioSettings = _audioSettings.value,
             streamMetadata = _streamMetadata.value,
             scenes = _scenes.value,
+            transition = _transition.value,
         )
         settingsSnapshot = snapshot
         if (settingsStore != null) settingsSaveRequests.trySend(snapshot)
@@ -650,8 +665,10 @@ class StreamViewModel(
             try {
                 val overlays = targetScene?.overlays ?: _scenes.value.active.overlays
                 val revision = overlayRevision.incrementAndGet()
+                val transition = _transition.value
                 val switched = withContext(pipelineDispatcher) {
-                    service.switchVideoSource(source, resultCode, data, overlays, revision)
+                    // Scene selections use the transition; the Screen/Camera controls cut.
+                    service.switchVideoSource(source, resultCode, data, overlays, revision, targetScene?.let { transition })
                 }
                 if (_streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED)) {
                     if (switched) {

@@ -10,6 +10,7 @@ import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.LayerFrame
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.SceneOverlay
+import com.ogh.shared.domain.SceneTransition
 import com.ogh.shared.domain.Scene
 import com.ogh.shared.domain.SceneCollection
 import com.ogh.shared.domain.StreamMetadata
@@ -61,10 +62,11 @@ class SettingsRepository(context: Context) : AppSettingsStore {
  * Version 2 adds `scenes`. A version 1 document has none, so it is restored as
  * the single default scene using the stored `video.source`. `video.source` is
  * still written and always equals the active scene's source. Version 3 adds
- * each scene's `overlays`; a scene without them has none.
+ * each scene's `overlays`; a scene without them has none. Version 4 adds the
+ * scene `transition`; a document without it uses a cut.
  */
 internal object SettingsJsonCodec {
-    const val SCHEMA_VERSION = 3
+    const val SCHEMA_VERSION = 4
 
     fun encode(settings: AppSettings): String = JSONObject().apply {
         put("schemaVersion", SCHEMA_VERSION)
@@ -89,6 +91,10 @@ internal object SettingsJsonCodec {
             put("description", settings.streamMetadata.description)
             put("privacyStatus", settings.streamMetadata.privacyStatus.name)
             put("latencyMode", settings.streamMetadata.latencyMode.name)
+        })
+        put("transition", JSONObject().apply {
+            put("type", settings.transition.type.name)
+            put("durationMs", settings.transition.durationMs)
         })
         put("scenes", JSONObject().apply {
             put("active", settings.scenes.activeSceneId)
@@ -170,6 +176,12 @@ internal object SettingsJsonCodec {
                 ),
             ),
             scenes = scenes,
+            transition = json.optJSONObject("transition").let { transition ->
+                SceneTransition.restore(
+                    type = transition?.nullableString("type"),
+                    durationMs = transition?.takeIf { it.has("durationMs") }?.optInt("durationMs"),
+                )
+            },
         )
     }.getOrDefault(AppSettings())
 

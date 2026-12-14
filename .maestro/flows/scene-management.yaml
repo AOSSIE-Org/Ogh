@@ -15,6 +15,12 @@ tags: [smoke]
 - assertVisible: "Main"
 - assertVisible: "Active"
 
+# Choose a fade transition; its durations appear only for Fade.
+- assertVisible: "Transition"
+- tapOn: "Fade"
+- assertVisible: "0.5 s"
+- tapOn: "1 s"
+
 # Create, rename, and duplicate a scene.
 - tapOn: "Add scene"
 - assertVisible: "New scene"
@@ -77,3 +83,5 @@ tags: [smoke]
     text: "Scenes"
 - assertVisible: "Maestro Studio"
 - assertVisible: "Screen · 1 layer"
+# The fade transition survived the restart too.
+- assertVisible: "1 s"

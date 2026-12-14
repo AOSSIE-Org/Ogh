@@ -429,6 +429,7 @@ class MainActivity : ComponentActivity() {
             val audioSettings by viewModel.audioSettings.collectAsStateWithLifecycle()
             val streamMetadata by viewModel.streamMetadata.collectAsStateWithLifecycle()
             val scenes by viewModel.scenes.collectAsStateWithLifecycle()
+            val transition by viewModel.transition.collectAsStateWithLifecycle()
             val unavailableOverlayIds by viewModel.unavailableOverlayIds.collectAsStateWithLifecycle()
             val layerWarning by viewModel.layerWarning.collectAsStateWithLifecycle()
             val connectedAccounts by tokenManager.accounts.collectAsStateWithLifecycle()
@@ -536,6 +537,8 @@ class MainActivity : ComponentActivity() {
                                 onDuplicateScene = viewModel::duplicateScene,
                                 onMoveScene = viewModel::moveScene,
                                 onDeleteScene = ::deleteScene,
+                                transition = transition,
+                                onTransitionChanged = viewModel::updateTransition,
                             )
                             Screen.SCENE_LAYERS -> {
                                 val scene = editSceneId?.let(scenes::find)

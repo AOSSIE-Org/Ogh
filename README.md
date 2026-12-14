@@ -41,7 +41,7 @@ continuous flow. It is pronounced approximately “ohg.”
   or a selected local image until video is shown again.
 - Scenes: named, reusable setups that each keep their own source and up to
   five image or text layers drawn into the stream, switchable from Preview
-  before or during a broadcast.
+  before or during a broadcast with a cut or a fade.
 - Persistent video, audio, pause-image, scene, and stream-metadata settings.
 - Dropdown presets from 360p through 2160p, 15–60 fps, and 0.8–35 Mbps.
 - Android Keystore encryption for OAuth tokens and manual stream keys.

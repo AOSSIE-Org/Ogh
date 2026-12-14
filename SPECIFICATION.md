@@ -275,6 +275,19 @@ continue; Ogh never substitutes other content.
 Image read access is shared by URI between scene layers and the pause image and
 is released only when the last of them stops using that document.
 
+The **Transition** setting at the top of the Scenes screen chooses how a scene
+selected during a session appears: **Cut** (default) or **Fade** with a
+duration of **0.25 s**, **0.5 s**, or **1 s**. With Fade, a scene with the same
+base source crossfades its layers over the unchanged video, and a scene with
+another source fades the output (video and layers) to black in half the
+duration, switches under the cover, and fades in from black over the other
+half, starting on the new source's first frame. If the new source delivers no
+frame within 3 s, its layers appear without fading. The setting persists with
+the other settings and cannot change during a session. Scene selections before
+going live, while video is hidden, and from the **Screen**/**Camera** controls
+always cut. Selections are serialized as before: the chips stay disabled until
+the transition has finished, and **Hide Video** waits for it to finish.
+
 ### 3.5 Pause slate
 
 **Hide Video** covers the current screen or camera with a fully opaque still
@@ -567,6 +580,15 @@ layers), and is applied on a background thread so the UI never waits for it. The
 center-crops, so a layer near the top or bottom edge can be partly hidden in
 Preview while it is complete in the stream.
 
+Transitions reuse the same filter: each transition frame is composed on the
+CPU at a long edge of at most 960 px and handed to the GL thread like any
+other content, waiting for each to be drawn before composing the next, so
+frames never queue. Progress follows the elapsed time, so each phase lasts its
+chosen duration whatever the render rate, and frames are at least 33 ms apart
+(about 30 per second at most). A crossfade blends the previous content with the new layers; a fade
+through black draws black at increasing opacity over the previous content,
+which also darkens the video, before the covered source switch.
+
 The service never restarts a capture session after process death because the
 MediaProjection grant and in-memory endpoints cannot be reconstructed safely.
 
@@ -679,7 +701,7 @@ and test boundary, not a separately shipped desktop application.
 
 | Data | Owner and format | Protection/lifetime |
 |---|---|---|
-| Non-secret settings and scenes | Preferences DataStore key `settings_json_v1`, JSON schema 3 | private app storage, durable |
+| Non-secret settings and scenes | Preferences DataStore key `settings_json_v1`, JSON schema 4 | private app storage, durable |
 | Manual destinations and keys | `SecureDestinationStorage`, JSON array | AES-256-GCM with Android Keystore |
 | OAuth tokens/account IDs | `TokenManager` + encrypted provider fields | AES-256-GCM with Android Keystore |
 | Custom pause image and image layers | external document provider | retained read URI only |
@@ -695,8 +717,9 @@ Settings decode field-by-field against `AppSettings()` defaults so missing or
 unknown enum values safely use current defaults. A corrupt complete settings
 document falls back to defaults. Schema 2 added `scenes` (`active` and ordered
 `items` with `id`, `name`, `source`); schema 3 added each scene's `overlays`
-(`id`, `type` `image`/`text`, `uri` or `text`/`color`, `frame`, `visible`). A
-schema 1 document becomes one **Main** scene using its `video.source`; a scene
+(`id`, `type` `image`/`text`, `uri` or `text`/`color`, `frame`, `visible`);
+schema 4 added `transition` (`type` `CUT`/`FADE`, `durationMs`), which defaults
+to a 0.5 s cut when missing or unknown. A schema 1 document becomes one **Main** scene using its `video.source`; a scene
 without `overlays` has none. Scenes without a usable ID and malformed overlays
 are dropped without losing the rest; names are trimmed, repaired when blank or
 too long, and made unique ignoring case ("Name 2", "Name 3", …) so restored
@@ -806,8 +829,8 @@ The Maestro suite runs in this order:
 
 1. initial Settings setup, Preview controls, navigation, and settings/process-death persistence;
 2. manual destination add/edit/delete;
-3. scene create/rename/duplicate/delete, name validation, a text layer, and
-   persistence across restart;
+3. scene create/rename/duplicate/delete, name validation, a text layer, the
+   Fade transition setting, and persistence across restart;
 4. YouTube authorization origin loading; and
 5. Twitch activation origin loading.
 
@@ -851,7 +874,7 @@ public identifiers and are unrelated to release-signing secrets.
 The implemented application has no hosted backend, Ogh identity, media relay,
 recording, chat, video/screen/camera layers, picture-in-picture camera
 composition, multi-camera composition, free-form layer positioning, scene
-transitions, adaptive bitrate controller, automatic network handoff,
+transitions other than cut and fade, adaptive bitrate controller, automatic network handoff,
 desktop/iOS binary, or unattended restart after process death.
 
 These are boundaries, not a roadmap. Code, models, permissions, dependencies,

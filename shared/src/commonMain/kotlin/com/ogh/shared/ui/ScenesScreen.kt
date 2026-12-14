@@ -60,6 +60,8 @@ import androidx.compose.ui.unit.dp
 import com.ogh.shared.domain.Scene
 import com.ogh.shared.domain.SceneCollection
 import com.ogh.shared.domain.SceneNames
+import com.ogh.shared.domain.SceneTransition
+import com.ogh.shared.domain.SceneTransitionType
 import com.ogh.shared.domain.VideoSource
 import com.ogh.shared.ui.theme.OghColors
 
@@ -81,6 +83,8 @@ fun ScenesScreen(
     onDuplicateScene: (String) -> String?,
     onMoveScene: (id: String, offset: Int) -> Unit,
     onDeleteScene: (String) -> String?,
+    transition: SceneTransition = SceneTransition(),
+    onTransitionChanged: (SceneTransition) -> Unit = {},
 ) {
     var adding by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Scene?>(null) }
@@ -136,6 +140,9 @@ fun ScenesScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                TransitionSetting(transition = transition, onChanged = onTransitionChanged)
+            }
             item {
                 Text(
                     text = "Tap a scene to use it. Each scene keeps its own video source.",
@@ -291,6 +298,73 @@ private fun SceneCard(
             }
         }
     }
+}
+
+/** How a live session changes between scenes: Cut, or Fade with a duration. */
+@Composable
+private fun TransitionSetting(transition: SceneTransition, onChanged: (SceneTransition) -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Transition", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(
+                text = when (transition.type) {
+                    SceneTransitionType.CUT -> "Live scene changes switch immediately."
+                    SceneTransitionType.FADE ->
+                        "Live scene changes crossfade; a change of source fades through black."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = OghColors.OnSurfaceMuted,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SceneTransitionType.entries.forEach { type ->
+                    TransitionChip(
+                        label = type.displayName,
+                        selected = transition.type == type,
+                        onClick = { onChanged(transition.copy(type = type)) },
+                    )
+                }
+            }
+            if (transition.type == SceneTransitionType.FADE) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SceneTransition.DURATIONS_MS.forEach { duration ->
+                        TransitionChip(
+                            label = transitionDurationLabel(duration),
+                            selected = transition.durationMs == duration,
+                            onClick = { onChanged(transition.copy(durationMs = duration)) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransitionChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label) },
+        modifier = Modifier.heightIn(min = 48.dp),
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = OghColors.Violet.copy(alpha = 0.24f),
+            selectedLabelColor = OghColors.VioletLight,
+        ),
+    )
+}
+
+/** "0.25 s", "0.5 s", "1 s". */
+internal fun transitionDurationLabel(durationMs: Int): String {
+    val seconds = durationMs / 1000.0
+    val text = if (seconds == seconds.toLong().toDouble()) seconds.toLong().toString() else seconds.toString()
+    return "$text s"
 }
 
 /** "Back camera", or "Back camera · 2 layers" when the scene has overlays. */

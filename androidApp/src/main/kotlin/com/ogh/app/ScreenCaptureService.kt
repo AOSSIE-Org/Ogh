@@ -40,6 +40,7 @@ import com.pedro.library.multiple.MultiType
 import com.ogh.shared.domain.AudioConfig
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.SceneOverlay
+import com.ogh.shared.domain.SceneTransition
 import com.ogh.shared.domain.VideoConfig
 import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
@@ -79,6 +80,15 @@ class ScreenCaptureService : Service() {
          */
         private const val OLD_SOURCE_QUIET_MS = 150L
         private const val OLD_SOURCE_POLL_MS = 10L
+
+        /** Long edge of transition frames, which are composed every frame. */
+        private const val TRANSITION_LONG_EDGE = 960
+
+        /** Longest wait for one transition frame to be drawn before composing the next. */
+        private const val TRANSITION_FRAME_WAIT_MS = 120L
+
+        /** How long a fade-in waits for the new source's first frame before showing the layers without fading. */
+        private const val NEW_SOURCE_FRAME_WAIT_MS = 3_000L
 
         /** Opaque black shown while the base source changes. */
         private val SWITCH_COVER: Bitmap by lazy {
@@ -695,12 +705,13 @@ class ScreenCaptureService : Service() {
      * before a session starts.
      */
     @Synchronized
-    fun setSceneOverlays(overlays: List<SceneOverlay>, revision: Long) {
+    fun setSceneOverlays(overlays: List<SceneOverlay>, revision: Long, transition: SceneTransition? = null) {
         // An update queued before a later one (for example the layers set when a
         // session starts or a source switch begins) must not replace it.
         if (!overlayRevisions.accept(revision)) return
         sceneOverlays = overlays
-        publishOverlays()
+        val plan = planTransition(transition, changesSource = false, isStreaming = isStreaming(), isVideoHidden = videoPaused)
+        if (plan.crossfadeMs > 0 && isGlActive()) crossfadeTo(composeShown(), plan.crossfadeMs) else publishOverlays()
     }
 
     private fun isGlActive(): Boolean =
@@ -713,12 +724,22 @@ class ScreenCaptureService : Service() {
      * timestamp, keeping the switch cover until then.
      */
     private fun publishOverlays(gateOnFrameAfter: Long? = null): Long {
+        val shown = composeShown()
+        val gate = gateOnFrameAfter.takeIf { isGlActive() && !videoPaused }
+        return overlayFilter.content.submit(shown, gate)
+    }
+
+    /**
+     * Composes what the overlay filter should show for the current canvas: the
+     * slate while video is hidden, otherwise the scene's layers (reporting any
+     * that cannot be loaded).
+     */
+    private fun composeShown(): Bitmap {
         val canvas = overlayCanvasSize()
         publishedCanvas = canvas
         val (width, height) = canvas
         if (videoPaused) {
-            val slate = PauseSlateFactory(applicationContext).create(pauseImageUri?.let(Uri::parse), width, height)
-            return overlayFilter.content.submit(slate)
+            return PauseSlateFactory(applicationContext).create(pauseImageUri?.let(Uri::parse), width, height)
         }
         val composition = runCatching { overlayRenderer.compose(sceneOverlays, width, height) }
             .getOrElse { error ->
@@ -732,8 +753,65 @@ class ScreenCaptureService : Service() {
             Log.w(TAG, "Some scene layers are unavailable: ${describeOverlays(composition.unavailable, sceneOverlays)}")
         }
         overlayAvailabilityListener?.invoke(composition.unavailable)
-        val gate = gateOnFrameAfter.takeIf { isGlActive() }
-        return overlayFilter.content.submit(composition.bitmap, gate)
+        return composition.bitmap
+    }
+
+    // --- Scene transitions ---
+
+    /** Composition size for transition frames: smaller, as they are composed every frame. */
+    private fun transitionCanvasSize(): Pair<Int, Int> = overlayCanvas(
+        encodedWidth = videoConfig.width,
+        encodedHeight = videoConfig.height,
+        portraitCameraPicture = selectedVideoSource.usesCamera && physicalOrientationTracker.current.isPortrait,
+        maxLongEdge = TRANSITION_LONG_EDGE,
+    )
+
+    /** Hands one transition frame to the GL thread and waits until a rendered frame shows it. */
+    private fun showTransitionFrame(frame: Bitmap) {
+        overlayFilter.content.awaitApplied(overlayFilter.content.submit(frame), TRANSITION_FRAME_WAIT_MS)
+    }
+
+    /** Shows the frames of one transition phase, paced by the clock (see [runTransitionPhase]). */
+    private inline fun animatePhase(durationMs: Int, crossinline frameAt: (progress: Float) -> Bitmap) {
+        runTransitionPhase(
+            durationMs = durationMs,
+            now = SystemClock::uptimeMillis,
+            sleep = Thread::sleep,
+        ) { progress -> showTransitionFrame(frameAt(progress)) }
+    }
+
+    /** Crossfades from the content shown now to [target] over [durationMs], ending on [target]. */
+    private fun crossfadeTo(target: Bitmap, durationMs: Int) {
+        val from = overlayFilter.content.current ?: SceneOverlayFilter.EMPTY
+        val (width, height) = transitionCanvasSize()
+        animatePhase(durationMs) { progress -> overlayRenderer.crossfadeFrame(from, target, progress, width, height) }
+        overlayFilter.content.submit(target)
+    }
+
+    /** Fades the output (layers and video) to black over [durationMs]; the last frame is opaque. */
+    private fun fadeToBlack(durationMs: Int) {
+        val from = overlayFilter.content.current ?: SceneOverlayFilter.EMPTY
+        val (width, height) = transitionCanvasSize()
+        animatePhase(durationMs) { progress -> overlayRenderer.fadeFrame(from, progress, width, height) }
+        showTransitionFrame(overlayRenderer.fadeFrame(from, 1f, width, height))
+    }
+
+    /**
+     * Fades in the current layers from black over [durationMs] once the new
+     * source delivers a frame after [gate]. The first, opaque frame stays gated
+     * like a cut; if the new source delivers nothing in time, the final layers
+     * replace it, still gated, so no older frame is ever shown.
+     */
+    private fun fadeInFromBlack(gate: Long, durationMs: Int) {
+        val target = composeShown()
+        val (width, height) = transitionCanvasSize()
+        val first = overlayFilter.content.submit(overlayRenderer.fadeFrame(target, 1f, width, height), gate)
+        if (!overlayFilter.content.awaitApplied(first, NEW_SOURCE_FRAME_WAIT_MS)) {
+            overlayFilter.content.submit(target, gate)
+            return
+        }
+        animatePhase(durationMs) { progress -> overlayRenderer.fadeFrame(target, 1f - progress, width, height) }
+        overlayFilter.content.submit(target)
     }
 
     /** The base source's latest latched frame timestamp, or 0 before GL has a texture. */
@@ -904,6 +982,7 @@ class ScreenCaptureService : Service() {
         data: Intent? = null,
         overlays: List<SceneOverlay>,
         overlayRevision: Long,
+        transition: SceneTransition? = null,
     ): Boolean {
         if (!multiStream.isStreaming) return false
         if (source == selectedVideoSource) return true
@@ -938,13 +1017,15 @@ class ScreenCaptureService : Service() {
 
                 selectedVideoSource = source
                 if (overlayRevisions.accept(overlayRevision)) sceneOverlays = overlays
+                val plan = planTransition(transition, changesSource = true, isStreaming = true, isVideoHidden = videoPaused)
+                if (plan.fadeOutMs > 0 && isGlActive()) fadeToBlack(plan.fadeOutMs)
                 val gate = changeBaseSourceCovered(createVideoSource(source, mediaProjection))
                 multiStream.requestKeyframe()
                 applyCameraOrientation()
                 multiStream.getGlInterface().setAspectRatioMode(
                     if (source.usesCamera) AspectRatioMode.Fill else AspectRatioMode.Adjust,
                 )
-                publishOverlays(gateOnFrameAfter = gate)
+                if (plan.fadeInMs > 0 && gate != null) fadeInFromBlack(gate, plan.fadeInMs) else publishOverlays(gate)
                 startForegroundNotification(
                     usesMediaProjection = mediaProjection != null,
                     usesCamera = source.usesCamera,

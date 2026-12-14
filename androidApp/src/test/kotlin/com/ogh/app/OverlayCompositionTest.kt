@@ -4,6 +4,8 @@ import com.ogh.shared.domain.LayerFrame
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.OverlayPosition
 import com.ogh.shared.domain.SceneOverlay
+import com.ogh.shared.domain.SceneTransition
+import com.ogh.shared.domain.SceneTransitionType
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -236,6 +238,89 @@ class OverlayCompositionTest {
 
         assertFalse(applied)
         assertTrue(stillInterrupted)
+    }
+
+    // --- Transitions ---
+
+    private val fade = SceneTransition(SceneTransitionType.FADE, 500)
+
+    @Test
+    fun planTransition_cutOrNoTransitionNeverAnimates() {
+        assertEquals(TransitionPlan.CUT, planTransition(SceneTransition(), changesSource = true, isStreaming = true, isVideoHidden = false))
+        assertEquals(TransitionPlan.CUT, planTransition(null, changesSource = false, isStreaming = true, isVideoHidden = false))
+    }
+
+    @Test
+    fun planTransition_animatesOnlyAPublishingSessionWithVideoShown() {
+        // Before going live the preview switches at once; with the slate shown nothing is visible to fade.
+        assertEquals(TransitionPlan.CUT, planTransition(fade, changesSource = false, isStreaming = false, isVideoHidden = false))
+        assertEquals(TransitionPlan.CUT, planTransition(fade, changesSource = true, isStreaming = true, isVideoHidden = true))
+    }
+
+    @Test
+    fun planTransition_crossfadesTheSameSourceAndFadesThroughBlackOnASourceChange() {
+        assertEquals(TransitionPlan(500, 0, 0), planTransition(fade, changesSource = false, isStreaming = true, isVideoHidden = false))
+        assertEquals(TransitionPlan(0, 250, 250), planTransition(fade, changesSource = true, isStreaming = true, isVideoHidden = false))
+        val quick = SceneTransition(SceneTransitionType.FADE, 250)
+        assertEquals(TransitionPlan(0, 125, 125), planTransition(quick, changesSource = true, isStreaming = true, isVideoHidden = false))
+    }
+
+    /** Runs a phase on a fake clock where drawing a frame takes [drawMs]; returns progress values and end time. */
+    private fun runPhase(durationMs: Int, drawMs: Long): Pair<List<Float>, Long> {
+        var time = 0L
+        val shown = mutableListOf<Float>()
+        runTransitionPhase(durationMs, now = { time }, sleep = { time += it }) { progress ->
+            shown += progress
+            time += drawMs
+        }
+        return shown to time
+    }
+
+    @Test
+    fun transitionPhase_lastsItsDurationWhenFramesDrawFast() {
+        // A screen source can render at 60 fps or more; the phase must not finish early.
+        val (shown, end) = runPhase(durationMs = 1_000, drawMs = 5)
+        assertTrue(end in 1_000L..1_000L + TRANSITION_FRAME_MS, "ended at $end")
+        assertEquals(31, shown.size)
+        assertEquals(0f, shown.first())
+        assertTrue(shown.zipWithNext().all { (a, b) -> b > a })
+        assertTrue(shown.all { it in 0f..1f })
+    }
+
+    @Test
+    fun transitionPhase_lastsItsDurationWhenFramesDrawSlowly() {
+        val (shown, end) = runPhase(durationMs = 500, drawMs = 120)
+        assertTrue(end in 500L..500L + 120, "ended at $end")
+        assertEquals(5, shown.size)
+    }
+
+    @Test
+    fun transitionPhase_showsNothingWithoutDurationAndIsBoundedOnAStalledClock() {
+        assertTrue(runPhase(durationMs = 0, drawMs = 5).first.isEmpty())
+        var shown = 0
+        runTransitionPhase(1_000, now = { 0L }, sleep = {}) { shown++ }
+        assertEquals(MAX_TRANSITION_FRAMES, shown)
+    }
+
+    @Test
+    fun transitionPhase_stopsWhenInterruptedAndKeepsTheInterrupt() {
+        var shown = 0
+        try {
+            runTransitionPhase(1_000, now = { 0L }, sleep = { throw InterruptedException() }) { shown++ }
+            assertEquals(1, shown)
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
+    @Test
+    fun easeInOut_startsAndEndsGentlyWithinRange() {
+        assertEquals(0f, easeInOut(0f))
+        assertEquals(1f, easeInOut(1f))
+        assertEquals(0.5f, easeInOut(0.5f))
+        assertTrue(easeInOut(0.1f) < 0.1f && easeInOut(0.9f) > 0.9f)
+        assertEquals(1f, easeInOut(2f))
     }
 
     // --- Revisions ---

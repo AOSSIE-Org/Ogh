@@ -8,6 +8,8 @@ import com.ogh.shared.domain.LatencyMode
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.OverlayPosition
 import com.ogh.shared.domain.SceneOverlays
+import com.ogh.shared.domain.SceneTransition
+import com.ogh.shared.domain.SceneTransitionType
 import com.ogh.shared.domain.PrivacyStatus
 import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.StreamingProvider
@@ -575,6 +577,47 @@ class StreamViewModelTest {
         // A report for the previous scene's layer does not warn about the new one.
         vm.selectScene(vm.scenes.value.scenes.last().id)
         assertNull(vm.layerWarning.value)
+    }
+
+    // --- Scene transitions ---
+
+    @Test
+    fun transition_isACutByDefaultAndCanBeChangedBeforeASession() {
+        val vm = StreamViewModel()
+        assertEquals(SceneTransition(), vm.transition.value)
+
+        vm.updateTransition(SceneTransition(SceneTransitionType.FADE, 1000))
+
+        assertEquals(SceneTransition(SceneTransitionType.FADE, 1000), vm.transition.value)
+    }
+
+    @Test
+    fun transition_cannotChangeDuringASession() {
+        val vm = StreamViewModel()
+        vm.onConnectionSuccess()
+
+        vm.updateTransition(SceneTransition(SceneTransitionType.FADE, 500))
+
+        assertEquals(SceneTransition(), vm.transition.value)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun transition_isPersistedWithTheSettingsSnapshot() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val store = DelayedFirstSaveStore()
+            val vm = StreamViewModel(store)
+            advanceUntilIdle()
+
+            vm.updateTransition(SceneTransition(SceneTransitionType.FADE, 250))
+            advanceUntilIdle()
+
+            assertEquals(SceneTransition(SceneTransitionType.FADE, 250), store.persisted.transition)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     // --- State Changes ---

@@ -10,12 +10,14 @@ package com.ogh.shared.domain
  * @property streamMetadata Metadata applied to supported OAuth providers.
  * @property scenes The user's scenes. The active scene's source is always
  * [VideoSettings.source].
+ * @property transition How a live session changes between scenes.
  */
 data class AppSettings(
     val videoSettings: VideoSettings = VideoSettings(),
     val audioSettings: AudioSettings = AudioSettings(),
     val streamMetadata: StreamMetadata = StreamMetadata(),
     val scenes: SceneCollection = SceneCollection.default(videoSettings.source),
+    val transition: SceneTransition = SceneTransition(),
 )
 
 /**

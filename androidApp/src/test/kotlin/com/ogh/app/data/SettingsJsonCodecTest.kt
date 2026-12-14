@@ -7,6 +7,8 @@ import com.ogh.shared.domain.LayerFrame
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.OverlayPosition
 import com.ogh.shared.domain.SceneOverlay
+import com.ogh.shared.domain.SceneTransition
+import com.ogh.shared.domain.SceneTransitionType
 import com.ogh.shared.domain.PrivacyStatus
 import com.ogh.shared.domain.Resolution
 import com.ogh.shared.domain.Scene
@@ -170,6 +172,31 @@ class SettingsJsonCodecTest {
         assertEquals(listOf("t"), decoded.scenes.active.overlays.map(SceneOverlay::id))
         assertEquals(VideoSource.BACK_CAMERA, decoded.videoSettings.source)
         assertEquals(50, decoded.videoSettings.fps)
+    }
+
+    @Test
+    fun roundTrip_preservesTheSceneTransition() {
+        val settings = AppSettings(transition = SceneTransition(SceneTransitionType.FADE, 1000))
+
+        assertEquals(settings.transition, SettingsJsonCodec.decode(SettingsJsonCodec.encode(settings)).transition)
+    }
+
+    @Test
+    fun decode_versionThreeDocument_usesACut() {
+        val versionThree = """{"schemaVersion":3,"video":{"source":"SCREEN"}}"""
+
+        assertEquals(SceneTransition(), SettingsJsonCodec.decode(versionThree).transition)
+    }
+
+    @Test
+    fun decode_unknownTransitionValues_fallBackWithoutLosingOtherSettings() {
+        val document = """{"schemaVersion":4,"video":{"source":"SCREEN","fps":24},
+            "transition":{"type":"WIPE","durationMs":42}}"""
+
+        val decoded = SettingsJsonCodec.decode(document)
+
+        assertEquals(SceneTransition(), decoded.transition)
+        assertEquals(24, decoded.videoSettings.fps)
     }
 
     @Test

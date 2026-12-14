@@ -542,8 +542,8 @@ and repaired on load rather than trusted.
 Selecting a scene is a full-frame source change. A scene with the captured
 source becomes active immediately; one with another source goes through the
 serialized live switch and becomes active only after it succeeds. Switching is
-an instant cut. Scene and layer edits are rejected while configuration is
-locked.
+a cut unless a transition is chosen (ADR-020). Scene and layer edits are
+rejected while configuration is locked.
 
 The base source stays RootEncoder's `VideoSource`. Layers are composed into one
 bitmap and drawn by a single full-texture image filter, which also shows the
@@ -573,9 +573,42 @@ Scenes, image layers, and text layers add no encoder, capture pipeline, or
 network path, and a live scene switch keeps RTMP connected. Video, screen, and
 camera layers would need a surface-backed filter fed by an existing RootEncoder
 source and are not implemented. Free positioning, rotation, and cropping can
-edit `LayerFrame` without changing the model. Transitions, queued switch
-requests, and a separate preview scene are not part of this decision; a request
-made while a switch is running is ignored and its control is disabled. Layer
+edit `LayerFrame` without changing the model. Queued switch requests and a
+separate preview scene are not part of this decision; a request made while a
+switch is running is ignored and its control is disabled. Layer
 frames are fractions of the picture being published: the landscape canvas, or
 for a camera held upright the centered 9:16 picture RootEncoder fits the
 filtered texture into. Layers are placed again when that picture changes.
+
+## ADR-020: Scene transitions are composed frames on the single overlay filter
+
+Status: accepted
+
+### Context
+
+Streamers need a softer change between scenes than a cut, without
+interrupting RTMP or audio and without a second pipeline (ADR-002). There is
+one base video source, so two sources can never be visible at once, and the
+overlay filter (ADR-019) is the only drawing surface Ogh controls.
+
+### Decision
+
+Offer **Cut** and **Fade**. A fade between scenes with the same base source
+crossfades their layer images; a fade between different sources goes through
+black: black at increasing opacity over the current content (darkening the
+video), the covered source switch of ADR-019, then the new layers with
+decreasing black from the new source's first frame. Transition frames are
+composed on the CPU at a capped size, at most about 30 per second with
+progress taken from the elapsed time, and handed to the overlay filter one at
+a time, each waiting until drawn. Transitions
+apply only to scene selections during a session with video shown; the setting
+is persisted and fixed for the session.
+
+### Consequences
+
+Transitions add no GL filter, encoder, or network path, and their worst case is
+bounded (about 30 frames of at most 960 px per second of transition). A true crossfade between
+two different video sources is not possible on one base source. The selection
+stays serialized for the transition's length, so Hide Video waits for it. Other
+transition kinds would follow the same composed-frame path.
+

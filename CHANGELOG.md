@@ -10,6 +10,9 @@ Notable user-visible changes are recorded here. The format follows
 - Scenes: create, rename, duplicate, reorder, and delete named setups under
   **Settings → Scenes**, each with its own video source. Switch scenes from
   Preview before or during a broadcast without reconnecting destinations.
+- A **Transition** setting for live scene changes: **Cut**, or **Fade** over
+  0.25, 0.5, or 1 second (layers crossfade; a change of source fades through
+  black).
 - Image and text layers in a scene, drawn into the stream above the video with
   position presets, show/hide, and ordering. Preview warns when a layer's image
   can no longer be read.

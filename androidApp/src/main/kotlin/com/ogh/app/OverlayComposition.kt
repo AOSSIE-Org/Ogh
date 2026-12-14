@@ -3,6 +3,8 @@ package org.aossie.ogh
 import com.ogh.shared.domain.LayerFrame
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.SceneOverlay
+import com.ogh.shared.domain.SceneTransition
+import com.ogh.shared.domain.SceneTransitionType
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
@@ -205,6 +207,86 @@ internal fun awaitSettled(
             unchangedSince = now()
         }
     }
+}
+
+/**
+ * How a scene selection animates. A crossfade blends the two layer sets over
+ * the same base source; a change of base source fades the output to black,
+ * switches under the cover, and fades in from black on the new source.
+ */
+internal data class TransitionPlan(val crossfadeMs: Int, val fadeOutMs: Int, val fadeInMs: Int) {
+    val animates: Boolean
+        get() = crossfadeMs > 0 || fadeOutMs > 0 || fadeInMs > 0
+
+    companion object {
+        val CUT = TransitionPlan(0, 0, 0)
+    }
+}
+
+/**
+ * Plans a scene selection. Only a session that is publishing with its video
+ * shown animates: the preview before going live and a hidden video (the slate
+ * covers everything) switch immediately.
+ */
+internal fun planTransition(
+    transition: SceneTransition?,
+    changesSource: Boolean,
+    isStreaming: Boolean,
+    isVideoHidden: Boolean,
+): TransitionPlan {
+    if (transition == null || transition.type == SceneTransitionType.CUT || !isStreaming || isVideoHidden) {
+        return TransitionPlan.CUT
+    }
+    val duration = transition.durationMs
+    return if (changesSource) {
+        TransitionPlan(crossfadeMs = 0, fadeOutMs = duration / 2, fadeInMs = duration - duration / 2)
+    } else {
+        TransitionPlan(crossfadeMs = duration, fadeOutMs = 0, fadeInMs = 0)
+    }
+}
+
+/** Shortest interval between composed transition frames: at most about 30 per second. */
+internal const val TRANSITION_FRAME_MS = 33L
+
+/** Bounds the frames composed for one phase, so a stalled clock cannot compose frames forever. */
+internal const val MAX_TRANSITION_FRAMES = 60
+
+/**
+ * Runs one transition phase lasting [durationMs]. Each frame gets the eased
+ * progress for the time elapsed so far, so the phase lasts its duration
+ * whatever the render rate; [showFrame] returns once the frame is drawn, and
+ * frames are at least [TRANSITION_FRAME_MS] apart. The caller shows the final
+ * state. Stops early on interrupt, keeping the interrupt.
+ */
+internal fun runTransitionPhase(
+    durationMs: Int,
+    now: () -> Long,
+    sleep: (Long) -> Unit,
+    showFrame: (progress: Float) -> Unit,
+) {
+    if (durationMs <= 0) return
+    val start = now()
+    repeat(MAX_TRANSITION_FRAMES) {
+        val frameStart = now()
+        val elapsed = frameStart - start
+        if (elapsed >= durationMs) return
+        showFrame(easeInOut(elapsed.toFloat() / durationMs))
+        val spent = now() - frameStart
+        if (spent < TRANSITION_FRAME_MS) {
+            try {
+                sleep(TRANSITION_FRAME_MS - spent)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            }
+        }
+    }
+}
+
+/** Smoothstep: a fade starts and ends gently. */
+internal fun easeInOut(progress: Float): Float {
+    val t = progress.coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
 }
 
 /**
