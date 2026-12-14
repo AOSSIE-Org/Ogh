@@ -173,6 +173,24 @@ class OverlayCompositionTest {
         assertNull(handOff.current?.takeIf { it == "slate" })
     }
 
+    @Test
+    fun handOff_anInterruptedWaitReportsNotAppliedAndKeepsTheInterrupt() {
+        val handOff = FrameContentHandOff<String>()
+        val generation = handOff.submit("cover")
+        var applied = true
+        var stillInterrupted = false
+
+        val waiter = thread {
+            Thread.currentThread().interrupt()
+            applied = handOff.awaitApplied(generation, timeoutMs = 5_000)
+            stillInterrupted = Thread.currentThread().isInterrupted
+        }
+        waiter.join(5_000)
+
+        assertFalse(applied)
+        assertTrue(stillInterrupted)
+    }
+
     // --- Revisions ---
 
     @Test

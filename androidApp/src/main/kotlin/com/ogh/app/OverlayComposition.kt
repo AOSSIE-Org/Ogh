@@ -157,7 +157,14 @@ internal class FrameContentHandOff<T : Any> {
         var remainingNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         while (appliedGeneration < generation) {
             if (remainingNanos <= 0) return false
-            remainingNanos = applied.awaitNanos(remainingNanos)
+            remainingNanos = try {
+                applied.awaitNanos(remainingNanos)
+            } catch (_: InterruptedException) {
+                // For example the orientation executor shut down while the service is
+                // destroyed: report "not applied" and keep the interrupt for the caller.
+                Thread.currentThread().interrupt()
+                return false
+            }
         }
         true
     }
