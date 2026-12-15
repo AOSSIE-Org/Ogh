@@ -123,6 +123,53 @@ class OverlayCompositionTest {
         assertEquals("slate", handOff.takeForFrame(latchedFrameTimestamp = 500))
     }
 
+    /** A clock that advances only while [awaitSettled] sleeps, reading [frames] by time. */
+    private class FakeSource(private val frames: List<Pair<Long, Long>>) {
+        var time = 0L
+        val now: () -> Long = { time }
+        val sleep: (Long) -> Unit = { time += it }
+        val read: () -> Long = { frames.last { (at, _) -> at <= time }.second }
+    }
+
+    @Test
+    fun awaitSettled_waitsForAFrameThatArrivesAfterTheSourceStopped() {
+        // The stopped source's last in-flight frame lands 60 ms later.
+        val source = FakeSource(listOf(0L to 100L, 60L to 200L))
+        val result = awaitSettled(source.read, quietMs = 150, timeoutMs = 1_000, pollMs = 10, source.now, source.sleep)
+        assertEquals(SettledValue(200L, settled = true), result)
+        assertTrue(source.time >= 60 + 150)
+    }
+
+    @Test
+    fun awaitSettled_returnsAfterTheQuietPeriodWhenNothingArrives() {
+        val source = FakeSource(listOf(0L to 100L))
+        val result = awaitSettled(source.read, quietMs = 150, timeoutMs = 1_000, pollMs = 10, source.now, source.sleep)
+        assertEquals(SettledValue(100L, settled = true), result)
+        assertEquals(150L, source.time)
+    }
+
+    @Test
+    fun awaitSettled_givesUpWhenFramesKeepArriving() {
+        val source = FakeSource((0L..2_000L step 50).map { it to it })
+        val result = awaitSettled(source.read, quietMs = 150, timeoutMs = 1_000, pollMs = 10, source.now, source.sleep)
+        assertFalse(result.settled)
+        assertEquals(1_000L, source.time)
+    }
+
+    @Test
+    fun awaitSettled_stopsWhenInterruptedAndKeepsTheInterrupt() {
+        val source = FakeSource(listOf(0L to 100L))
+        try {
+            val result = awaitSettled(source.read, quietMs = 150, timeoutMs = 1_000, pollMs = 10, source.now) {
+                throw InterruptedException()
+            }
+            assertEquals(SettledValue(100L, settled = false), result)
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
     @Test
     fun handOff_awaitAppliedReturnsOnceTheGlThreadDrewTheSubmission() {
         val handOff = FrameContentHandOff<String>()

@@ -170,6 +170,43 @@ internal class FrameContentHandOff<T : Any> {
     }
 }
 
+/** The last value [awaitSettled] read, and whether it stayed unchanged long enough. */
+internal data class SettledValue(val value: Long, val settled: Boolean)
+
+/**
+ * Polls [read] until its value has not changed for [quietMs] and returns it.
+ * Gives up after [timeoutMs] or on interrupt (keeping the interrupt), returning
+ * the last value read as not settled.
+ */
+internal fun awaitSettled(
+    read: () -> Long,
+    quietMs: Long,
+    timeoutMs: Long,
+    pollMs: Long,
+    now: () -> Long,
+    sleep: (Long) -> Unit,
+): SettledValue {
+    val start = now()
+    var value = read()
+    var unchangedSince = start
+    while (true) {
+        val time = now()
+        if (time - unchangedSince >= quietMs) return SettledValue(value, settled = true)
+        if (time - start >= timeoutMs) return SettledValue(value, settled = false)
+        try {
+            sleep(pollMs)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return SettledValue(value, settled = false)
+        }
+        val next = read()
+        if (next != value) {
+            value = next
+            unchangedSince = now()
+        }
+    }
+}
+
 /**
  * Accepts only revisions at least as new as the latest one accepted, so an
  * overlay update queued earlier can never replace one applied later (for

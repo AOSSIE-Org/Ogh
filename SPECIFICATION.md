@@ -536,7 +536,9 @@ exactly that filter if it is replayed after a later restart. A change of base
 source cuts through black: an opaque cover is drawn (and confirmed drawn), the
 old source is replaced by RootEncoder's `NoVideoSource`, one more frame is
 rendered under the cover so anything the old source still queued is latched,
-and the latched frame timestamp is recorded before the new source starts. The
+the cover stays until the latched timestamp has not changed for 150 ms (at most
+1 s), so a frame a released screen still had in flight is latched under it too,
+and that timestamp is recorded before the new source starts. The
 new scene's layers replace the cover on the first frame with a different
 timestamp, which can only come from the new source (a reattached screen
 delivers one at once). There is no timeout: if the new source delivers nothing,

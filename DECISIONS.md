@@ -557,7 +557,8 @@ with that same filter is ever queued, at a fresh GL start; it is one operation
 and idempotent when replayed. Uploads use a private copy because RootEncoder
 recycles every bitmap it uploads. A change of base source cuts through an
 opaque cover: the old source is replaced by `NoVideoSource` under the cover, the
-latched timestamp is recorded before the new source starts, and the new
+latched timestamp is recorded once it has stopped changing (a released screen
+can still deliver a frame that was in flight) and before the new source starts, and the new
 scene's layers replace the cover only on a frame with a different timestamp;
 there is no timeout that could reveal an old frame. Layer updates carry an
 increasing revision and older ones are ignored, and all calls that change what

@@ -19,6 +19,7 @@ import android.os.Looper
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.annotation.RequiresApi
@@ -70,6 +71,14 @@ class ScreenCaptureService : Service() {
          * wait means the overlay filter is not drawing.
          */
         private const val COVER_APPLY_TIMEOUT_MS = 1_000L
+
+        /**
+         * How long the latched frame must stay unchanged after the old source
+         * stops before the new one starts: several frame intervals, so a frame
+         * still in flight from a released screen arrives under the cover.
+         */
+        private const val OLD_SOURCE_QUIET_MS = 150L
+        private const val OLD_SOURCE_POLL_MS = 10L
 
         /** Opaque black shown while the base source changes. */
         private val SWITCH_COVER: Bitmap by lazy {
@@ -752,7 +761,9 @@ class ScreenCaptureService : Service() {
      *
      * The old source is first replaced by [NoVideoSource], which delivers no
      * frames, and one more frame is rendered so anything the old source still
-     * queued is latched under the cover. The timestamp is read before the new
+     * queued is latched under the cover. A released screen can still deliver a
+     * frame that was in flight, so the cover also stays until the latched
+     * timestamp has stopped changing. The timestamp is read before the new
      * source starts, so the next different timestamp can only be a frame of
      * the new source, even its first one (a reattached screen delivers one at
      * once). The cover stays until that frame: there is no timeout that could
@@ -765,9 +776,23 @@ class ScreenCaptureService : Service() {
             multiStream.changeVideoSource(NoVideoSource())
             coverUntilDrawn()
         }
-        val baseline = if (covered) latchedFrameTimestamp() else null
+        val baseline = if (covered) settledFrameTimestamp() else null
         multiStream.changeVideoSource(next)
         return baseline
+    }
+
+    /** The latched frame timestamp once the stopped source has delivered its last frame. */
+    private fun settledFrameTimestamp(): Long {
+        val result = awaitSettled(
+            read = ::latchedFrameTimestamp,
+            quietMs = OLD_SOURCE_QUIET_MS,
+            timeoutMs = COVER_APPLY_TIMEOUT_MS,
+            pollMs = OLD_SOURCE_POLL_MS,
+            now = SystemClock::uptimeMillis,
+            sleep = Thread::sleep,
+        )
+        if (!result.settled) Log.w(TAG, "Previous video source still delivered frames when the switch continued")
+        return result.value
     }
 
     /** Shows the opaque switch cover and waits until a rendered frame shows it. */
