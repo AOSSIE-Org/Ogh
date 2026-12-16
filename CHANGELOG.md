@@ -24,6 +24,8 @@ Notable user-visible changes are recorded here. The format follows
 
 ### Changed
 
+- Fixed YouTube and Twitch accounts that could not be disconnected once their
+  token had expired or access had been revoked on the provider's website.
 - Fixed **Stop** crashing the app when two or more destinations were enabled:
   a destination's late disconnect from the stopped session no longer reaches
   the next session.
