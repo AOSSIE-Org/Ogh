@@ -17,14 +17,18 @@ continuous flow. It is pronounced approximately “ohg.”
 <table align="center">
   <tr>
     <td align="center" width="150">
-      <img src="https://avatars.githubusercontent.com/u/361989997" width="90" alt="Everhush">
-      <br>
-      <strong>Everhush</strong>
+      <a href="https://github.com/everhush">
+        <img src="https://avatars.githubusercontent.com/u/361989997" width="90" alt="Everhush">
+        <br>
+        <strong>Everhush</strong>
+      </a>
     </td>
     <td align="center" width="150">
-      <img src="https://avatars.githubusercontent.com/u/38881995" width="90" alt="AOSSIE">
-      <br>
-      <strong>AOSSIE</strong>
+      <a href="https://github.com/AOSSIE-Org">
+        <img src="https://avatars.githubusercontent.com/u/38881995" width="90" alt="AOSSIE">
+        <br>
+        <strong>AOSSIE</strong>
+      </a>
     </td>
   </tr>
 </table>
