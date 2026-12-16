@@ -435,6 +435,19 @@ class StreamViewModelTest {
 
         assertTrue(vm.destinationStatuses.value.isEmpty())
     }
+
+    @Test
+    fun onAuthSuccess_doesNotOverwriteLiveStatusMessage() {
+        val vm = StreamViewModel()
+        vm.beginPreparing()
+        vm.onConnectionSuccess()
+        assertEquals("Live", vm.statusMessage.value)
+
+        vm.onAuthSuccess()
+
+        assertEquals(StreamState.STREAMING, vm.streamState.value)
+        assertEquals("Live", vm.statusMessage.value)
+    }
 }
 
 private class DelayedFirstSaveStore : AppSettingsStore {
