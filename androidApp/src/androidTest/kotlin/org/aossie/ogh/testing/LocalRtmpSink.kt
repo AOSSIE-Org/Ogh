@@ -89,8 +89,16 @@ class LocalRtmpSink(
     fun awaitPublish(timeoutMs: Long = 60_000, count: Int = 1): Boolean =
         awaitCondition(timeoutMs) { publishCount >= count }
 
-    fun awaitVideoFrames(count: Int, timeoutMs: Long = 45_000): Boolean =
-        awaitCondition(timeoutMs) { videoFrameCount >= count }
+    /** Waits until [count] frames arrive, optionally requiring a keyframe from [fromIndex]. */
+    fun awaitVideoFrames(
+        count: Int,
+        timeoutMs: Long = 45_000,
+        requireKeyframe: Boolean = false,
+        fromIndex: Int = 0,
+    ): Boolean = awaitCondition(timeoutMs) {
+        videoFrameCount >= count &&
+            (!requireKeyframe || videoFrames.any { it.index >= fromIndex && it.keyFrame })
+    }
 
     fun awaitDisconnected(timeoutMs: Long = 15_000): Boolean =
         awaitCondition(timeoutMs) { activeSockets.isEmpty() }
