@@ -13,9 +13,12 @@ import com.ogh.shared.domain.DestinationType
 import com.ogh.shared.domain.StreamState
 import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -434,6 +437,168 @@ class StreamViewModelTest {
         vm.updateDestinationStatus("dest-1", DestinationConnectionStatus.LIVE)
 
         assertTrue(vm.destinationStatuses.value.isEmpty())
+    }
+
+    @Test
+    fun startPreparedStream_clearsProviderEndpointsAndLocksWhenServiceMissing() {
+        val vm = StreamViewModel()
+        vm.addProviderDestination(StreamingProvider.TWITCH)
+        vm.setProviderEndpoints(
+            mapOf(DestinationType.TWITCH_OAUTH to "rtmp://live.twitch.tv/app/secret-key"),
+        )
+        assertTrue(vm.beginPreparing())
+
+        vm.startPreparedStream()
+
+        assertEquals(StreamState.ERROR, vm.streamState.value)
+        assertEquals("Service not available", vm.statusMessage.value)
+        assertFalse(vm.streamState.value.locksConfiguration)
+        assertTrue(vm.enabledStreamEndpoints().isEmpty())
+        assertTrue(vm.beginPreparing())
+    }
+
+    @Test
+    fun preparedServiceStartup_recoversWhenServiceStartThrows() = runTest {
+        val vm = StreamViewModel()
+        vm.addProviderDestination(StreamingProvider.TWITCH)
+        assertTrue(vm.beginPreparing())
+        var stopCalls = 0
+        var readyCalls = 0
+
+        runPreparedServiceStartup(
+            resolveEndpoints = {
+                mapOf(DestinationType.TWITCH_OAUTH to "rtmp://live.twitch.tv/app/secret-key")
+            },
+            onEndpointsResolved = vm::setProviderEndpoints,
+            startService = { error("Foreground service blocked") },
+            stopService = { stopCalls += 1 },
+            isServiceReady = { true },
+            onServiceReady = { readyCalls += 1 },
+            onPreparationFailed = { message, isError ->
+                vm.preparationFailed(message, isError = isError)
+            },
+            delayStep = {},
+            maxAttempts = 3,
+        )
+
+        assertEquals(StreamState.ERROR, vm.streamState.value)
+        assertEquals("Foreground service blocked", vm.statusMessage.value)
+        assertFalse(vm.streamState.value.locksConfiguration)
+        assertTrue(vm.enabledStreamEndpoints().isEmpty())
+        assertEquals(0, stopCalls)
+        assertEquals(0, readyCalls)
+        assertTrue(vm.beginPreparing())
+    }
+
+    @Test
+    fun preparedServiceStartup_stopsServiceAndRecoversOnTimeout() = runTest {
+        val vm = StreamViewModel()
+        vm.addProviderDestination(StreamingProvider.YOUTUBE)
+        assertTrue(vm.beginPreparing())
+        var stopCalls = 0
+        var readyCalls = 0
+        var delayCalls = 0
+
+        runPreparedServiceStartup(
+            resolveEndpoints = {
+                mapOf(DestinationType.YOUTUBE_OAUTH to "rtmps://a.rtmps.youtube.com/live2/secret-key")
+            },
+            onEndpointsResolved = vm::setProviderEndpoints,
+            startService = {},
+            stopService = { stopCalls += 1 },
+            isServiceReady = { false },
+            onServiceReady = { readyCalls += 1 },
+            onPreparationFailed = { message, isError ->
+                vm.preparationFailed(message, isError = isError)
+            },
+            delayStep = { delayCalls += 1 },
+            maxAttempts = 3,
+        )
+
+        assertEquals(StreamState.ERROR, vm.streamState.value)
+        assertEquals("Failed to start streaming service", vm.statusMessage.value)
+        assertTrue(vm.enabledStreamEndpoints().isEmpty())
+        assertEquals(1, stopCalls)
+        assertEquals(3, delayCalls)
+        assertEquals(0, readyCalls)
+        assertTrue(vm.beginPreparing())
+    }
+
+    @Test
+    fun preparedServiceStartup_stopsServiceAndRecoversOnCancellation() = runTest {
+        val vm = StreamViewModel()
+        vm.addProviderDestination(StreamingProvider.TWITCH)
+        assertTrue(vm.beginPreparing())
+        var stopCalls = 0
+        val startedWaiting = CompletableDeferred<Unit>()
+        var cancelledAsExpected = false
+
+        val job = launch {
+            try {
+                runPreparedServiceStartup(
+                    resolveEndpoints = {
+                        mapOf(DestinationType.TWITCH_OAUTH to "rtmp://live.twitch.tv/app/secret-key")
+                    },
+                    onEndpointsResolved = vm::setProviderEndpoints,
+                    startService = {},
+                    stopService = { stopCalls += 1 },
+                    isServiceReady = { false },
+                    onServiceReady = {},
+                    onPreparationFailed = { message, isError ->
+                        vm.preparationFailed(message, isError = isError)
+                    },
+                    delayStep = {
+                        startedWaiting.complete(Unit)
+                        delay(1_000)
+                    },
+                    maxAttempts = 5,
+                )
+            } catch (cancelled: CancellationException) {
+                cancelledAsExpected = true
+                throw cancelled
+            }
+        }
+
+        startedWaiting.await()
+        job.cancel()
+        job.join()
+
+        assertTrue(cancelledAsExpected)
+        assertEquals(1, stopCalls)
+        assertEquals(StreamState.IDLE, vm.streamState.value)
+        assertEquals("Streaming preparation was cancelled", vm.statusMessage.value)
+        assertTrue(vm.enabledStreamEndpoints().isEmpty())
+        assertTrue(vm.beginPreparing())
+    }
+
+    @Test
+    fun preparedServiceStartup_handsOffOnceServiceBecomesReady() = runTest {
+        val vm = StreamViewModel()
+        assertTrue(vm.beginPreparing())
+        var checks = 0
+        var stopCalls = 0
+        var readyCalls = 0
+
+        runPreparedServiceStartup(
+            resolveEndpoints = { emptyMap() },
+            onEndpointsResolved = vm::setProviderEndpoints,
+            startService = {},
+            stopService = { stopCalls += 1 },
+            isServiceReady = {
+                checks += 1
+                checks >= 3
+            },
+            onServiceReady = { readyCalls += 1 },
+            onPreparationFailed = { message, isError ->
+                vm.preparationFailed(message, isError = isError)
+            },
+            delayStep = {},
+            maxAttempts = 5,
+        )
+
+        assertEquals(1, readyCalls)
+        assertEquals(0, stopCalls)
+        assertEquals(StreamState.PREPARING, vm.streamState.value)
     }
 }
 
