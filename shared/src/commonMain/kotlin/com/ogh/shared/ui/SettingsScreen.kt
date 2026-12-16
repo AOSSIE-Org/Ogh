@@ -40,6 +40,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -214,36 +215,42 @@ private fun StreamDetailsCard(
 ) {
     val titleState = rememberTextFieldState(metadata.title)
     val descriptionState = rememberTextFieldState(metadata.description)
-    val titleSync = remember { ExternalTextSync(metadata.title) }
-    val descriptionSync = remember { ExternalTextSync(metadata.description) }
-    val latestMetadata by rememberUpdatedState(metadata)
+    val sync = remember { StreamDetailsSync(metadata) }
     val latestOnMetadataChanged by rememberUpdatedState(onMetadataChanged)
 
     LaunchedEffect(metadata.title) {
-        if (titleSync.onExternalValue(metadata.title) &&
+        if (sync.onExternalTitle(metadata.title) &&
             titleState.text.toString() != metadata.title
         ) {
             titleState.setTextAndPlaceCursorAtEnd(metadata.title)
         }
     }
     LaunchedEffect(metadata.description) {
-        if (descriptionSync.onExternalValue(metadata.description) &&
+        if (sync.onExternalDescription(metadata.description) &&
             descriptionState.text.toString() != metadata.description
         ) {
             descriptionState.setTextAndPlaceCursorAtEnd(metadata.description)
         }
     }
-    LaunchedEffect(titleState, descriptionState) {
+    LaunchedEffect(metadata.privacyStatus) {
+        sync.onExternalPrivacy(metadata.privacyStatus)
+    }
+    LaunchedEffect(metadata.latencyMode) {
+        sync.onExternalLatency(metadata.latencyMode)
+    }
+    LaunchedEffect(sync, titleState, descriptionState) {
         snapshotFlow {
             titleState.text.toString() to descriptionState.text.toString()
         }.collect { (title, description) ->
-            val titleChanged = titleSync.onLocalChange(title)
-            val descriptionChanged = descriptionSync.onLocalChange(description)
-            if (titleChanged || descriptionChanged) {
-                latestOnMetadataChanged(
-                    latestMetadata.copy(title = title, description = description),
-                )
-            }
+            sync.onLocalTextChanged(title, description)?.let(latestOnMetadataChanged)
+        }
+    }
+    DisposableEffect(sync, titleState, descriptionState) {
+        onDispose {
+            sync.onLocalTextChanged(
+                title = titleState.text.toString(),
+                description = descriptionState.text.toString(),
+            )?.let(latestOnMetadataChanged)
         }
     }
 
@@ -280,13 +287,11 @@ private fun StreamDetailsCard(
                 options = PrivacyStatus.entries,
                 optionLabel = PrivacyStatus::displayName,
                 onSelected = {
-                    onMetadataChanged(
-                        metadata.copy(
-                            title = titleState.text.toString(),
-                            description = descriptionState.text.toString(),
-                            privacyStatus = it,
-                        ),
-                    )
+                    sync.onPrivacySelected(
+                        title = titleState.text.toString(),
+                        description = descriptionState.text.toString(),
+                        privacyStatus = it,
+                    )?.let(latestOnMetadataChanged)
                 },
             )
             ChoiceChips(
@@ -295,13 +300,11 @@ private fun StreamDetailsCard(
                 options = LatencyMode.entries,
                 optionLabel = LatencyMode::displayName,
                 onSelected = {
-                    onMetadataChanged(
-                        metadata.copy(
-                            title = titleState.text.toString(),
-                            description = descriptionState.text.toString(),
-                            latencyMode = it,
-                        ),
-                    )
+                    sync.onLatencySelected(
+                        title = titleState.text.toString(),
+                        description = descriptionState.text.toString(),
+                        latencyMode = it,
+                    )?.let(latestOnMetadataChanged)
                 },
             )
             Text(

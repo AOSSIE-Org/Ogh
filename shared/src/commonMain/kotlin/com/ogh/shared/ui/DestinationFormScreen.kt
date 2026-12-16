@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
@@ -62,7 +63,8 @@ fun DestinationFormScreen(
 
     val nameState = key(formKey) { rememberTextFieldState(existing?.name ?: defaultName) }
     val urlState = key(formKey) { rememberTextFieldState(existing?.rtmpUrl.orEmpty()) }
-    val keyState = key(formKey) { rememberTextFieldState(existing?.streamKey.orEmpty()) }
+    // Keep the stream key non-saveable so Android's saved-state bundle never retains credentials.
+    val keyState = remember(formKey) { TextFieldState(existing?.streamKey.orEmpty()) }
     var colorHex by remember(formKey) {
         mutableStateOf(existing?.colorHex ?: Destination.DEFAULT_COLOR_HEX)
     }
