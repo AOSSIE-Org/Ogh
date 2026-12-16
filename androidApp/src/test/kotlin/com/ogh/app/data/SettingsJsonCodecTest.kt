@@ -2,6 +2,7 @@ package org.aossie.ogh.data
 
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
+import com.ogh.shared.domain.DestinationType
 import com.ogh.shared.domain.LatencyMode
 import com.ogh.shared.domain.PrivacyStatus
 import com.ogh.shared.domain.Resolution
@@ -38,6 +39,7 @@ class SettingsJsonCodecTest {
                 privacyStatus = PrivacyStatus.UNLISTED,
                 latencyMode = LatencyMode.LOW,
             ),
+            disabledProviders = setOf(DestinationType.YOUTUBE_OAUTH),
         )
 
         assertEquals(settings, SettingsJsonCodec.decode(SettingsJsonCodec.encode(settings)))
