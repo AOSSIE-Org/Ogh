@@ -56,10 +56,24 @@ manual RTMP destination exists. Preview contains:
   while live and can naturally include Ogh recursively;
 - the centered Ogh mark, a Settings action while idle, and a preparation/live/
   video-hidden badge;
-- a compact status overlay with duration and bitrate during a session attempt;
-- a **Sending to** strip naming each enabled destination with its color, or
-  **No destination enabled** with a **Set up** action that opens Destinations
-  while configuration is unlocked;
+- a compact status overlay with duration and bitrate during a session attempt.
+  Its first line is always the session's status message, so operation feedback
+  such as **Could not hide video** or **Screen capture permission denied** stays
+  visible while live. While live or video-hidden with more than one destination,
+  a second line reads **N of M destinations live**, and below it each Failed or
+  Disconnected destination is named (up to two, then **+N more**) in a polite
+  live region; healthy and connecting outputs are only counted. The rows stay
+  after a terminal failure until the next attempt. Per-destination status is
+  reported by `OutputSessionTracker` for the current pipeline only and routed
+  by `DestinationStatusRouter`, which binds the session's listener to the
+  pipeline that was current when the session started, so a late report from a
+  previous session cannot change the next session's status even when it reuses
+  the same destinations and output indexes;
+- before a session only, a strip of chips naming each enabled destination with
+  its color, announced to screen readers as **Sending to** followed by the
+  names, or **No destination enabled** with a **Set up** action that opens
+  Destinations. Destinations cannot change during a session, so the strip is
+  hidden from preparation through stop;
 - persistent **Screen** and **Camera** source controls;
 - pre-live **Mic** and **System Audio** selections; and
 - a gradient **Go Live** while stopped, or **Hide Video**/**Show Video** and
@@ -69,8 +83,14 @@ manual RTMP destination exists. Preview contains:
 
 Source, audio, and live controls pair a code-drawn icon with a text label.
 Controls occupy two rows when the UI is portrait and one row when the UI is
-landscape; the destination strip sits above them in both layouts. Audio selections are available only before preparation; they remain
-visible as selected/unselected buttons and persist like other settings.
+landscape; the destination strip sits above them in both layouts, and labels
+are identical in both. Labels shrink to fit rather than truncate at large font
+scales. Selected source and audio buttons use a solid fill and a heavier
+border; **Mic** and **System Audio** also switch to a slashed microphone or
+muted speaker icon when off; every toggle exposes selected and On/Off state to
+accessibility services, so selection never relies on colour alone. Audio
+selections are available only before preparation and persist like other
+settings.
 
 There is no camera dropdown. **Camera** selects the first compatible facing;
 when both front and back cameras exist, its selected-state label becomes **Flip
@@ -146,7 +166,7 @@ icon (`ProviderLogo.kt`) beside its name. The onboarding **Connect a platform**
 buttons show only the icon; their accessible names remain **Connect YouTube**
 and **Connect Twitch**. Provider destinations use the same icon in place of
 the color dot in the Destinations list, where it fades while the destination is
-disabled, and in the Preview **Sending to** strip. A provider is either
+disabled, and in the Preview destination strip. A provider is either
 disconnected, in a connection operation, or connected with its locally retained
 account label.
 Connecting creates exactly one provider-managed destination. Disconnecting
@@ -587,6 +607,7 @@ also requests revocation.
 .
 ├── androidApp/
 │   ├── build.gradle.kts
+│   ├── src/androidTest/        # instrumented end-to-end RTMP and lifecycle tests
 │   └── src/main/
 │       ├── AndroidManifest.xml
 │       ├── kotlin/com/ogh/app/
@@ -668,6 +689,21 @@ permission predicates, settings and destination codecs, OAuth configuration,
 Twitch device/refresh/revoke flows, YouTube requests/parsing, and Google
 revocation using MockWebServer.
 
+Android instrumentation tests run against a local loopback RTMP sink
+(`LocalRtmpSink`) on a disposable phone-profile emulator or dedicated test
+installation (tests overwrite app settings, replace manual destinations, and
+clear provider accounts; the portrait-lock check targets displays under
+`sw600dp`). They run locally via `nix develop`:
+
+```bash
+nix develop --command bash -lc './gradlew :androidApp:connectedDebugAndroidTest'
+```
+
+They also run in CI on the API 35 emulator job after the Maestro suite. They
+verify multi-destination H.264 fan-out and clean teardown, Activity recreation
+with a live system capture-consent dialog or after stopping a session without
+auto-starting, and portrait orientation lock under system landscape rotation.
+
 The Maestro suite runs in this order:
 
 1. initial Settings setup, Preview controls, navigation, and settings/process-death persistence;
@@ -680,9 +716,10 @@ configuration errors. They do not complete real account consent. Provider
 consent, token refresh against production, real camera/audio capture, and a
 public broadcast require dedicated accounts and suitable devices.
 
-CI runs unit tests, lint, one debug assembly, and an API 35 emulator-backed
-Maestro job. The emulator job depends on the build job and downloads that exact
-APK rather than compiling a second copy. It uploads the tested APK and Maestro
+CI runs unit tests, lint, debug and androidTest assemblies, and an API 35
+emulator-backed job running Maestro followed by the Android instrumentation
+tests. The emulator job depends on the build job and downloads those exact APKs
+rather than compiling a second copy. It uploads the tested APKs and Maestro
 diagnostics as workflow artifacts.
 
 A semantic-version tag push or a manually dispatched GitHub **Release** workflow

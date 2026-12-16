@@ -42,6 +42,7 @@ jobs:
           :androidApp:testDebugUnitTest
           :androidApp:lintDebug
           :androidApp:assembleDebug
+          :androidApp:assembleDebugAndroidTest
 
       - name: Smoke-test and package desktop foundation
         run: >-
@@ -54,6 +55,13 @@ jobs:
         with:
           name: ogh-debug-apk
           path: androidApp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Android Test APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ogh-debug-android-test-apk
+          path: androidApp/build/outputs/apk/androidTest/debug/*.apk
           if-no-files-found: error
 
   maestro:
@@ -80,6 +88,12 @@ jobs:
         with:
           name: ogh-debug-apk
           path: androidApp/build/outputs/apk/debug
+
+      - name: Download Android test APK
+        uses: actions/download-artifact@v7
+        with:
+          name: ogh-debug-android-test-apk
+          path: androidApp/build/outputs/apk/androidTest/debug
       - name: Install pinned Maestro CLI
         run: |
           curl --fail --location --silent --show-error --output maestro.zip \
@@ -98,6 +112,7 @@ jobs:
           script: |
             adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
             maestro test .maestro
+            .github/scripts/run-instrumentation.sh
       - name: Upload Maestro diagnostics
         if: always()
         uses: actions/upload-artifact@v7

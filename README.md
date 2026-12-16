@@ -12,12 +12,36 @@ public device flow. A capable browser is still required for provider sign-in.
 The name **Ogh** comes from Sanskrit *ogha* (ओघ): a stream, current, torrent, or
 continuous flow. It is pronounced approximately “ohg.”
 
-## Demo Video :
+<h3 align="center">A collaborative effort by</h3>
+
+<table align="center">
+  <tr>
+    <td align="center" width="150">
+      <a href="https://github.com/everhush">
+        <img src="https://avatars.githubusercontent.com/u/361989997" width="90" alt="Everhush">
+        <br>
+        <strong>Everhush</strong>
+      </a>
+    </td>
+    <td align="center" width="150">
+      <a href="https://github.com/AOSSIE-Org">
+        <img src="https://avatars.githubusercontent.com/u/38881995" width="90" alt="AOSSIE">
+        <br>
+        <strong>AOSSIE</strong>
+      </a>
+    </td>
+  </tr>
+</table>
+
+## Showcase :
+
+> By [Manul Sahu](https://github.com/manulsahu)
+
 
 <div align="center">
-  <a href="https://www.youtube.com/watch?v=kW2XmF0Xd70">
-    <img src="https://img.youtube.com/vi/kW2XmF0Xd70/maxresdefault.jpg" alt="Watch Ogh Demo" width="640" height="360" >
-  </a>
+
+https://github.com/user-attachments/assets/9e8a16a1-34c3-4eb8-af97-001fa7e13671
+
 </div>
 
 ## Features
