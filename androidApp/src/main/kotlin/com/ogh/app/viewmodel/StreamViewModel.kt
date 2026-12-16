@@ -128,9 +128,13 @@ class StreamViewModel(
     private fun isConfigurationLocked(): Boolean =
         RecordingPolicy.locksConfiguration(_streamState.value, _recordingState.value)
 
+    private fun isRecordingSessionActive(): Boolean =
+        _recordingState.value == RecordingState.STARTING ||
+            _recordingState.value == RecordingState.RECORDING
+
     private fun isCaptureSessionLive(): Boolean =
         _streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED) ||
-            _recordingState.value == RecordingState.RECORDING
+            isRecordingSessionActive()
 
     /** Adds a new destination after validation. Returns error message or null on success. */
     fun addDestination(
@@ -287,7 +291,10 @@ class StreamViewModel(
 
     /** Enters a deterministic busy state before any provider or permission work begins. */
     fun beginPreparing(): Boolean {
-        if (_streamState.value.locksConfiguration || _recordingState.value == RecordingState.PREPARING) {
+        if (_streamState.value.locksConfiguration ||
+            _recordingState.value == RecordingState.PREPARING ||
+            _recordingState.value == RecordingState.SAVING
+        ) {
             return false
         }
         _streamState.value = StreamState.PREPARING
@@ -507,12 +514,11 @@ class StreamViewModel(
             recordingPreparationFailed(error)
             return
         }
-        recordingStartTimeMs = System.currentTimeMillis()
+        recordingStartTimeMs = 0L
         _recordingElapsedSeconds.value = 0L
-        _recordingState.value = RecordingState.RECORDING
-        startRecordingTicker()
+        _recordingState.value = RecordingState.STARTING
         if (!_streamState.value.locksConfiguration) {
-            _statusMessage.value = "Recording"
+            _statusMessage.value = "Starting recording…"
         }
     }
 
@@ -529,12 +535,18 @@ class StreamViewModel(
             }
             return
         }
+        _recordingState.value = RecordingState.SAVING
+        if (!_streamState.value.locksConfiguration) {
+            _statusMessage.value = "Saving recording…"
+        }
         service.stopLocalRecording()
     }
 
     override fun onRecordingStarted(notice: String?) {
+        if (_recordingState.value == RecordingState.SAVING) return
         if (_recordingState.value != RecordingState.RECORDING) {
             recordingStartTimeMs = System.currentTimeMillis()
+            _recordingElapsedSeconds.value = 0L
             _recordingState.value = RecordingState.RECORDING
             startRecordingTicker()
         }
@@ -544,6 +556,8 @@ class StreamViewModel(
             } else {
                 notice
             }
+        } else if (!_streamState.value.locksConfiguration) {
+            _statusMessage.value = if (_isVideoPaused.value) "Video hidden — recording" else "Recording"
         }
     }
 
@@ -567,6 +581,58 @@ class StreamViewModel(
             _isVideoPaused.value = false
         }
         _statusMessage.value = message
+    }
+
+    fun syncFromService(snapshot: ScreenCaptureService.SessionSnapshot) {
+        if (snapshot.isStreaming && _streamState.value !in setOf(StreamState.PREPARING, StreamState.STREAMING, StreamState.PAUSED)) {
+            _isVideoPaused.value = snapshot.isVideoPaused
+            _streamState.value = if (snapshot.isVideoPaused) StreamState.PAUSED else StreamState.STREAMING
+            _statusMessage.value = if (snapshot.isVideoPaused) "Video hidden — audio remains live" else "Live"
+        }
+        when (snapshot.recordingState) {
+            RecordingState.STARTING -> if (_recordingState.value != RecordingState.STARTING && _recordingState.value != RecordingState.SAVING) {
+                stopRecordingTicker()
+                recordingStartTimeMs = 0L
+                _recordingElapsedSeconds.value = 0L
+                _recordingState.value = RecordingState.STARTING
+                _isVideoPaused.value = snapshot.isVideoPaused
+                if (!_streamState.value.locksConfiguration) {
+                    _statusMessage.value = if (snapshot.isVideoPaused) "Video hidden — recording" else "Starting recording…"
+                }
+            }
+            RecordingState.RECORDING -> {
+                val elapsedStart = snapshot.recordingStartedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                recordingStartTimeMs = elapsedStart
+                _recordingElapsedSeconds.value = ((System.currentTimeMillis() - elapsedStart) / 1000L).coerceAtLeast(0L)
+                _recordingState.value = RecordingState.RECORDING
+                _isVideoPaused.value = snapshot.isVideoPaused
+                startRecordingTicker()
+                if (snapshot.recordingNotice != null) {
+                    _statusMessage.value = if (_streamState.value.locksConfiguration) {
+                        "Live — ${snapshot.recordingNotice}"
+                    } else {
+                        snapshot.recordingNotice
+                    }
+                } else if (!_streamState.value.locksConfiguration) {
+                    _statusMessage.value = if (snapshot.isVideoPaused) "Video hidden — recording" else "Recording"
+                }
+            }
+            RecordingState.SAVING -> if (_recordingState.value != RecordingState.SAVING) {
+                stopRecordingTicker()
+                recordingStartTimeMs = 0L
+                _recordingElapsedSeconds.value = 0L
+                _recordingState.value = RecordingState.SAVING
+                if (!_streamState.value.locksConfiguration) {
+                    _statusMessage.value = "Saving recording…"
+                }
+            }
+            RecordingState.IDLE -> {
+                if (_recordingState.value in setOf(RecordingState.STARTING, RecordingState.RECORDING, RecordingState.SAVING)) {
+                    onRecordingStopped(saved = false, message = null)
+                }
+            }
+            else -> Unit
+        }
     }
 
     private fun startRecordingTicker() {
@@ -628,7 +694,7 @@ class StreamViewModel(
         stopRequested = true
         ScreenCaptureService.instance?.stopStreamOnly()
         _streamState.value = StreamState.STOPPED
-        if (_recordingState.value != RecordingState.RECORDING) {
+        if (!isRecordingSessionActive()) {
             _isVideoPaused.value = false
         }
         _statusMessage.value = inactiveStreamStatusMessage(defaultMessage = "Stream stopped")
@@ -640,9 +706,11 @@ class StreamViewModel(
     }
 
     private fun inactiveStreamStatusMessage(defaultMessage: String): String = when {
-        _recordingState.value == RecordingState.RECORDING && _isVideoPaused.value ->
+        isRecordingSessionActive() && _isVideoPaused.value ->
             "Video hidden — recording"
         _recordingState.value == RecordingState.RECORDING -> "Recording"
+        _recordingState.value == RecordingState.STARTING -> "Starting recording…"
+        _recordingState.value == RecordingState.SAVING -> "Saving recording…"
         else -> defaultMessage
     }
 
@@ -695,7 +763,7 @@ class StreamViewModel(
     override fun onConnectionFailed(reason: String) {
         if (stopRequested) return
         _streamState.value = StreamState.ERROR
-        if (_recordingState.value != RecordingState.RECORDING) {
+        if (!isRecordingSessionActive()) {
             _isVideoPaused.value = false
         }
         _statusMessage.value = "Connection failed: $reason"
@@ -703,7 +771,7 @@ class StreamViewModel(
     }
 
     override fun onDisconnect() {
-        if (_recordingState.value != RecordingState.RECORDING) {
+        if (!isRecordingSessionActive()) {
             _isVideoPaused.value = false
         }
         if (stopRequested) {
@@ -720,7 +788,7 @@ class StreamViewModel(
     override fun onAuthError() {
         if (stopRequested) return
         _streamState.value = StreamState.ERROR
-        if (_recordingState.value != RecordingState.RECORDING) {
+        if (!isRecordingSessionActive()) {
             _isVideoPaused.value = false
         }
         _statusMessage.value = "Authentication failed"

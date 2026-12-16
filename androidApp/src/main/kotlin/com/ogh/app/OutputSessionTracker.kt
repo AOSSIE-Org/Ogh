@@ -36,8 +36,18 @@ internal class OutputSessionTracker(
     private val lock = Any()
     private var current: Pipeline? = null
 
-    /** One MultiStream's outputs. Opaque outside the tracker; identifies the session that owns it. */
-    class Pipeline internal constructor(internal val outputCount: Int) {
+    /** Identifies one MultiStream instance's RTMP client array across attempt restarts. */
+    private class ClientGroup
+
+    private var currentGroup: ClientGroup? = null
+
+    /** One RTMP attempt on a MultiStream's outputs. Opaque outside the tracker; identifies the session that owns it. */
+    class Pipeline internal constructor(
+        internal val outputCount: Int,
+        internal val group: Any = Unit,
+        internal val isRestartedAttempt: Boolean = false,
+    ) {
+        internal val started = BooleanArray(outputCount)
         internal val connected = BooleanArray(outputCount)
         internal val terminal = BooleanArray(outputCount)
 
@@ -59,14 +69,42 @@ internal class OutputSessionTracker(
      */
     fun startGeneration(outputCount: Int): Array<ConnectChecker> {
         require(outputCount > 0) { "At least one output is required" }
-        val pipeline = Pipeline(outputCount)
-        synchronized(lock) { current = pipeline }
-        return Array(outputCount) { index -> OutputChecker(pipeline, index) }
+        val group = ClientGroup()
+        val pipeline = Pipeline(outputCount, group)
+        synchronized(lock) {
+            currentGroup = group
+            current = pipeline
+        }
+        return Array(outputCount) { index -> OutputChecker(group, index) }
+    }
+
+    /**
+     * Starts a fresh RTMP attempt on the existing MultiStream clients when an
+     * earlier attempt ended while local recording remained active. Rejects stale
+     * callbacks from the ended attempt and invalidates any pending cleanup tied
+     * to that old [Pipeline].
+     */
+    fun restartEndedGeneration(outputCount: Int): Boolean = synchronized(lock) {
+        val previous = current
+        val group = currentGroup
+        if (previous == null || group == null || !previous.ended || previous.outputCount != outputCount) {
+            return@synchronized false
+        }
+        current = Pipeline(outputCount, group, isRestartedAttempt = true)
+        true
+    }
+
+    /** Marks any active RTMP attempt ended locally (for example on Stop Stream while recording). */
+    fun endCurrentAttempt() = synchronized(lock) {
+        current?.ended = true
     }
 
     /** Ignores every remaining callback, for example after the service is destroyed. */
     fun retire() {
-        synchronized(lock) { current = null }
+        synchronized(lock) {
+            currentGroup = null
+            current = null
+        }
     }
 
     /** The pipeline currently publishing, or null after [retire]. */
@@ -78,7 +116,8 @@ internal class OutputSessionTracker(
     /**
      * Whether a new session may keep using the current pipeline. A pipeline whose
      * outputs have all ended belongs to the session that just failed, and its
-     * release is tied to that pipeline, so it is never handed to a new session.
+     * release is tied to that pipeline, so it is never handed to a new session
+     * unless explicitly restarted via [restartEndedGeneration] while recording.
      */
     fun canReuseCurrent(outputCount: Int): Boolean = synchronized(lock) {
         val pipeline = current
@@ -86,14 +125,17 @@ internal class OutputSessionTracker(
     }
 
     private inner class OutputChecker(
-        private val pipeline: Pipeline,
+        private val group: ClientGroup,
         private val index: Int,
     ) : ConnectChecker {
 
-        /** Runs [deliver] only while this output's pipeline is current and has not ended. */
+        /** Runs [deliver] only while this output's MultiStream group and attempt are current and have not ended. */
         private fun whileCurrent(deliver: Pipeline.() -> Unit) {
             synchronized(lock) {
-                if (current === pipeline && !pipeline.ended) pipeline.deliver()
+                val pipeline = current ?: return
+                if (currentGroup === group && pipeline.group === group && !pipeline.ended) {
+                    pipeline.deliver()
+                }
             }
         }
 
@@ -107,6 +149,7 @@ internal class OutputSessionTracker(
         }
 
         override fun onConnectionStarted(url: String) = whileCurrent {
+            started[index] = true
             onOutputStatus(this, index, DestinationConnectionStatus.CONNECTING)
             terminal[index] = false
             log("Destination ${index + 1} connecting", false)
@@ -114,6 +157,7 @@ internal class OutputSessionTracker(
         }
 
         override fun onConnectionSuccess() = whileCurrent {
+            started[index] = true
             onOutputStatus(this, index, DestinationConnectionStatus.LIVE)
             val wasAnyConnected = connected.any { it }
             connected[index] = true
@@ -136,6 +180,7 @@ internal class OutputSessionTracker(
         }
 
         override fun onDisconnect() = whileCurrent {
+            if (isRestartedAttempt && !started[index]) return@whileCurrent
             onOutputStatus(this, index, DestinationConnectionStatus.DISCONNECTED)
             endOutput("Destination ${index + 1} disconnected", isError = false) {
                 onDisconnect()

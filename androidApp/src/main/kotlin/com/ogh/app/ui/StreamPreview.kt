@@ -57,12 +57,13 @@ fun StreamPreview(
         Manifest.permission.CAMERA,
     ) == PackageManager.PERMISSION_GRANTED
     val isLiveSourceActive = streamState == StreamState.STREAMING ||
-        recordingState == RecordingState.RECORDING
+        recordingState == RecordingState.RECORDING ||
+        recordingState == RecordingState.STARTING
 
     when {
         isVideoPaused || streamState == StreamState.PAUSED -> PreviewMessage(
             title = "Video hidden",
-            message = if (streamState.locksConfiguration) {
+            message = if (streamState == StreamState.STREAMING || streamState == StreamState.PAUSED) {
                 "The pause image is live while the stream stays connected."
             } else {
                 "The pause image is active while recording continues."

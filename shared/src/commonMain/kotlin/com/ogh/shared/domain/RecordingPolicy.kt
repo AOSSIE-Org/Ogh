@@ -3,13 +3,15 @@ package com.ogh.shared.domain
 enum class RecordingState {
     IDLE,
     PREPARING,
+    STARTING,
     RECORDING,
+    SAVING,
     STOPPED,
     ERROR,
     ;
 
     val isActive: Boolean
-        get() = this == PREPARING || this == RECORDING
+        get() = this == PREPARING || this == STARTING || this == RECORDING || this == SAVING
 }
 
 sealed interface StorageCheck {

@@ -318,6 +318,48 @@ class OutputSessionTrackerTest {
         assertEquals(listOf("output0"), calls)
     }
 
+    @Test
+    fun restartEndedGeneration_allowsNewRtmpAttemptAndIgnoresStaleDisconnectFromEndedAttempt() {
+        val outputs = tracker.startGeneration(1)
+        outputs[0].onConnectionStarted("rtmp://example/a")
+        outputs[0].onConnectionFailed("refused")
+
+        val endedPipeline = endedPipelines.single()
+        assertFalse(tracker.canReuseCurrent(1))
+        assertFalse(tracker.restartEndedGeneration(2))
+        assertTrue(tracker.restartEndedGeneration(1))
+        assertFalse(tracker.isCurrent(endedPipeline))
+
+        // Late onDisconnect from the previous attempt before the new attempt starts is ignored.
+        session.events.clear()
+        outputs[0].onDisconnect()
+        assertTrue(session.events.isEmpty())
+
+        // New RTMP attempt on the same client slot proceeds normally.
+        outputs[0].onConnectionStarted("rtmp://example/b")
+        outputs[0].onConnectionSuccess()
+        assertEquals(listOf("started", "success"), session.events)
+    }
+
+    @Test
+    fun endCurrentAttempt_allowsRestartAfterManualStopWhileRecording() {
+        val outputs = tracker.startGeneration(1)
+        outputs[0].onConnectionStarted("rtmp://example/a")
+        outputs[0].onConnectionSuccess()
+        assertFalse(tracker.restartEndedGeneration(1))
+
+        tracker.endCurrentAttempt()
+        assertTrue(tracker.restartEndedGeneration(1))
+
+        session.events.clear()
+        outputs[0].onDisconnect()
+        assertTrue(session.events.isEmpty())
+
+        outputs[0].onConnectionStarted("rtmp://example/b")
+        outputs[0].onConnectionSuccess()
+        assertEquals(listOf("started", "success"), session.events)
+    }
+
     private open class RecordingSession : ConnectChecker {
         val events = CopyOnWriteArrayList<String>()
         override fun onConnectionStarted(url: String) { events += "started" }

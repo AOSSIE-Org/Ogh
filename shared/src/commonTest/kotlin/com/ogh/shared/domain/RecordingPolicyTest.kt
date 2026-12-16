@@ -8,10 +8,12 @@ import kotlin.test.assertTrue
 class RecordingPolicyTest {
 
     @Test
-    fun recordingState_isActiveOnlyWhilePreparingOrRecording() {
+    fun recordingState_isActiveOnlyWhilePreparingStartingRecordingOrSaving() {
         assertFalse(RecordingState.IDLE.isActive)
         assertTrue(RecordingState.PREPARING.isActive)
+        assertTrue(RecordingState.STARTING.isActive)
         assertTrue(RecordingState.RECORDING.isActive)
+        assertTrue(RecordingState.SAVING.isActive)
         assertFalse(RecordingState.STOPPED.isActive)
         assertFalse(RecordingState.ERROR.isActive)
     }
@@ -50,7 +52,9 @@ class RecordingPolicyTest {
         assertFalse(RecordingPolicy.locksConfiguration(StreamState.IDLE, RecordingState.IDLE))
         assertFalse(RecordingPolicy.locksConfiguration(StreamState.STOPPED, RecordingState.ERROR))
         assertTrue(RecordingPolicy.locksConfiguration(StreamState.IDLE, RecordingState.PREPARING))
+        assertTrue(RecordingPolicy.locksConfiguration(StreamState.IDLE, RecordingState.STARTING))
         assertTrue(RecordingPolicy.locksConfiguration(StreamState.IDLE, RecordingState.RECORDING))
+        assertTrue(RecordingPolicy.locksConfiguration(StreamState.IDLE, RecordingState.SAVING))
         assertTrue(RecordingPolicy.locksConfiguration(StreamState.STREAMING, RecordingState.IDLE))
     }
 

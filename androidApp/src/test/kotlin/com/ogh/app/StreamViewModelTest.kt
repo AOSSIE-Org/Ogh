@@ -617,6 +617,87 @@ class StreamViewModelTest {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun syncFromService_restoresActiveRecordingAndStreamAndIgnoresIdleWhenPreparing() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val vm = StreamViewModel()
+        try {
+            // Must not clobber PREPARING when service hasn't started yet.
+            assertTrue(vm.beginPreparingRecording())
+            vm.syncFromService(
+                ScreenCaptureService.SessionSnapshot(
+                    isStreaming = false,
+                    recordingState = RecordingState.IDLE,
+                    recordingStartedAtMs = 0L,
+                    recordingNotice = null,
+                    isVideoPaused = false,
+                ),
+            )
+            assertEquals(RecordingState.PREPARING, vm.recordingState.value)
+
+            // Reopening after task removal restores active recording, elapsed time, pause state, and stream state.
+            val reopenedVm = StreamViewModel()
+            val startedAt = System.currentTimeMillis() - 12_000L
+            reopenedVm.syncFromService(
+                ScreenCaptureService.SessionSnapshot(
+                    isStreaming = true,
+                    recordingState = RecordingState.RECORDING,
+                    recordingStartedAtMs = startedAt,
+                    recordingNotice = LocalRecordingStorage.UNMEASURED_STORAGE_NOTICE,
+                    isVideoPaused = true,
+                ),
+            )
+            runCurrent()
+            assertEquals(StreamState.PAUSED, reopenedVm.streamState.value)
+            assertEquals(RecordingState.RECORDING, reopenedVm.recordingState.value)
+            assertTrue(reopenedVm.isVideoPaused.value)
+            assertTrue(reopenedVm.recordingElapsedSeconds.value >= 12L)
+            assertEquals("Live — ${LocalRecordingStorage.UNMEASURED_STORAGE_NOTICE}", reopenedVm.statusMessage.value)
+            reopenedVm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+        } finally {
+            vm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun onRecordingStarted_isIgnoredWhileSavingAndBlockedFromStartingStreamWhileSaving() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val vm = StreamViewModel()
+        try {
+            vm.addDestination("Primary", "rtmps://example.com/live", "key")
+            vm.syncFromService(
+                ScreenCaptureService.SessionSnapshot(
+                    isStreaming = false,
+                    recordingState = RecordingState.SAVING,
+                    recordingStartedAtMs = 0L,
+                    recordingNotice = null,
+                    isVideoPaused = false,
+                ),
+            )
+            assertEquals(RecordingState.SAVING, vm.recordingState.value)
+            assertFalse(vm.beginPreparing())
+
+            vm.onRecordingStarted()
+            runCurrent()
+            assertEquals(RecordingState.SAVING, vm.recordingState.value)
+
+            vm.onRecordingStopped(saved = true, message = null)
+            assertEquals(RecordingState.STOPPED, vm.recordingState.value)
+            assertTrue(vm.beginPreparing())
+        } finally {
+            vm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun storagePermission_isRequiredOnlyForDefaultMoviesOnApi28OrLower() {
         assertTrue(requiresStoragePermissionForRecording(null, 28))
         assertFalse(requiresStoragePermissionForRecording(null, 29))

@@ -175,6 +175,97 @@ class LocalRecordingStorageTest {
         }
     }
 
+    @Test
+    fun pendingPublicationQueue_retainsEarlierFailedPublicationAcrossLaterRecordings() {
+        val queue = PendingPublicationQueue()
+        val handleA = LocalRecordingHandle(
+            descriptor = null,
+            mediaStoreUri = "content://media/external/video/1",
+            safUri = null,
+            legacyFile = null,
+            filePath = "content://media/external/video/1",
+            displayName = "A.mp4",
+            folderUri = null,
+        )
+        val handleB = LocalRecordingHandle(
+            descriptor = null,
+            mediaStoreUri = "content://media/external/video/2",
+            safUri = null,
+            legacyFile = null,
+            filePath = "content://media/external/video/2",
+            displayName = "B.mp4",
+            folderUri = null,
+        )
+
+        queue.recordIfFailed(FinalizeResult.PublicationFailed(handleA, "fail A"))
+        queue.recordIfFailed(FinalizeResult.Saved)
+        queue.recordIfFailed(FinalizeResult.Discarded)
+        assertEquals(listOf(handleA), queue.snapshotPending())
+
+        // Retry batch marks handleA in-flight; a second retry batch won't duplicate it.
+        val firstBatch = queue.acquireRetryBatch()
+        assertEquals(listOf(handleA), firstBatch)
+        assertTrue(queue.acquireRetryBatch().isEmpty())
+
+        // Retry of A still fails; recording B succeeds or fails independently without erasing A.
+        queue.finishRetry(handleA, saved = false)
+        queue.recordIfFailed(FinalizeResult.PublicationFailed(handleB, "fail B"))
+        assertEquals(listOf(handleA, handleB), queue.snapshotPending())
+
+        // Succeeding B removes only B and keeps A retryable.
+        val secondBatch = queue.acquireRetryBatch()
+        assertEquals(listOf(handleA, handleB), secondBatch)
+        queue.finishRetry(handleA, saved = false)
+        queue.finishRetry(handleB, saved = true)
+        assertEquals(listOf(handleA), queue.snapshotPending())
+    }
+
+    @Test
+    fun resolveTerminalOutcome_distinguishesPartialSaveDiscardedAndPublicationFailureOnLowStorage() {
+        val handle = LocalRecordingHandle(
+            descriptor = null,
+            mediaStoreUri = "content://media/external/video/1",
+            safUri = null,
+            legacyFile = null,
+            filePath = "content://media/external/video/1",
+            displayName = "A.mp4",
+            folderUri = null,
+        )
+
+        val savedLowStorage = LocalRecordingStorage.resolveTerminalOutcome(
+            result = FinalizeResult.Saved,
+            reason = LocalRecordingStorage.LOW_STORAGE_REASON,
+            isError = true,
+        )
+        assertEquals(
+            TerminalRecordingOutcome.Error("Low storage — partial recording saved", partialSaved = true),
+            savedLowStorage,
+        )
+
+        val discardedLowStorage = LocalRecordingStorage.resolveTerminalOutcome(
+            result = FinalizeResult.Discarded,
+            reason = LocalRecordingStorage.LOW_STORAGE_REASON,
+            isError = true,
+        )
+        assertEquals(
+            TerminalRecordingOutcome.Error("Low storage — no video recorded", partialSaved = false),
+            discardedLowStorage,
+        )
+
+        val pubFailedLowStorage = LocalRecordingStorage.resolveTerminalOutcome(
+            result = FinalizeResult.PublicationFailed(handle, "Could not publish recording to MediaStore"),
+            reason = LocalRecordingStorage.LOW_STORAGE_REASON,
+            isError = true,
+        )
+        assertEquals(
+            TerminalRecordingOutcome.Error(
+                "Low storage (Could not publish recording to MediaStore)",
+                partialSaved = false,
+            ),
+            pubFailedLowStorage,
+        )
+    }
+
     private class FakeDescriptor(var size: Long = 0L) : RecordingDescriptor {
         var closed = false
         override val fileDescriptor: FileDescriptor = FileDescriptor()

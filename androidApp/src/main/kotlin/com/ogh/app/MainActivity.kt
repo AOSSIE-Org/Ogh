@@ -109,11 +109,23 @@ class MainActivity : ComponentActivity() {
     private var pendingCameraSource: VideoSource? = null
     private var pendingLiveScreenSwitch = false
     private var pendingLiveAudioSettings: AudioSettings? = null
+    private var pendingResolvedEndpoints = false
 
     private val previewServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             previewServiceBound = true
-            previewServiceReady = ScreenCaptureService.instance != null
+            val service = ScreenCaptureService.instance
+            if (service != null) {
+                val snapshot = service.currentSessionSnapshot()
+                if (snapshot.recordingState != RecordingState.IDLE) {
+                    service.recordingCallback = viewModel
+                }
+                if (snapshot.isStreaming) {
+                    service.connectionCallback = viewModel
+                }
+                viewModel.syncFromService(snapshot)
+            }
+            previewServiceReady = service != null
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -169,6 +181,14 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                pendingResolvedEndpoints && continuesGoLive(viewModel.streamState.value) -> {
+                    pendingResolvedEndpoints = false
+                    startCaptureService(
+                        result.resultCode,
+                        result.data,
+                    )
+                }
+
                 continuesGoLive(viewModel.streamState.value) -> {
                     resolveEndpointsAndStartService(
                         result.resultCode,
@@ -184,6 +204,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } else {
+            pendingResolvedEndpoints = false
             if (pendingAudio != null) {
                 pendingLiveAudioSettings = null
                 viewModel.reportLiveAudioFailure("Screen capture permission denied")
@@ -477,10 +498,7 @@ class MainActivity : ComponentActivity() {
                 )
 
                 // Handle system back gesture / button properly
-                BackHandler(
-                    enabled = currentScreen != Screen.PREVIEW &&
-                        !(currentScreen == Screen.SETTINGS && destinations.isEmpty()),
-                ) {
+                BackHandler(enabled = currentScreen != Screen.PREVIEW) {
                     navigateBack()
                 }
 
@@ -662,6 +680,7 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_PENDING_CAMERA_SOURCE, pendingCameraSource?.name)
         outState.putBoolean(STATE_PENDING_LIVE_SCREEN_SWITCH, pendingLiveScreenSwitch)
+        outState.putBoolean(STATE_PENDING_RESOLVED_ENDPOINTS, pendingResolvedEndpoints)
         pendingLiveAudioSettings?.let { settings ->
             outState.putBooleanArray(
                 STATE_PENDING_LIVE_AUDIO,
@@ -674,6 +693,7 @@ class MainActivity : ComponentActivity() {
         pendingCameraSource = state.getString(STATE_PENDING_CAMERA_SOURCE)
             ?.let { name -> VideoSource.entries.firstOrNull { it.name == name } }
         pendingLiveScreenSwitch = state.getBoolean(STATE_PENDING_LIVE_SCREEN_SWITCH)
+        pendingResolvedEndpoints = state.getBoolean(STATE_PENDING_RESOLVED_ENDPOINTS)
         pendingLiveAudioSettings = state.getBooleanArray(STATE_PENDING_LIVE_AUDIO)
             ?.takeIf { it.size == 2 }
             ?.let { (microphone, systemAudio) ->
@@ -692,7 +712,7 @@ class MainActivity : ComponentActivity() {
         currentScreen = when (currentScreen) {
             Screen.ADD_DESTINATION, Screen.EDIT_DESTINATION -> Screen.DESTINATIONS
             Screen.DESTINATIONS, Screen.ACCOUNTS -> Screen.SETTINGS
-            Screen.ABOUT -> if (viewModel.destinationRepository.count() > 0 && previousRootScreen != Screen.ABOUT) {
+            Screen.ABOUT -> if (previousRootScreen != Screen.ABOUT) {
                 previousRootScreen
             } else {
                 Screen.SETTINGS
@@ -711,7 +731,7 @@ class MainActivity : ComponentActivity() {
 
     private fun isCaptureSessionLive(): Boolean =
         viewModel.streamState.value in setOf(StreamState.STREAMING, StreamState.PAUSED) ||
-            viewModel.recordingState.value == RecordingState.RECORDING
+            viewModel.recordingState.value in setOf(RecordingState.STARTING, RecordingState.RECORDING)
 
     private fun onMicrophoneToggleRequested() {
         val current = viewModel.audioSettings.value
@@ -816,7 +836,8 @@ class MainActivity : ComponentActivity() {
 
     private fun onVideoSourceRequested(source: VideoSource) {
         if (viewModel.streamState.value == StreamState.PREPARING ||
-            viewModel.recordingState.value == RecordingState.PREPARING
+            viewModel.recordingState.value == RecordingState.PREPARING ||
+            viewModel.recordingState.value == RecordingState.SAVING
         ) {
             return
         }
@@ -1206,6 +1227,19 @@ class MainActivity : ComponentActivity() {
 
     private fun startCaptureService(resultCode: Int?, data: Intent?) {
         val existingService = ScreenCaptureService.instance
+        if (resultCode == null &&
+            data == null &&
+            requiresMediaProjection(
+                viewModel.videoSettings.value,
+                viewModel.audioSettings.value,
+                Build.VERSION.SDK_INT,
+            ) &&
+            existingService?.hasMediaProjection() != true
+        ) {
+            pendingResolvedEndpoints = true
+            screenCaptureLauncher.launch(mediaProjectionManager.createScreenCaptureIntent())
+            return
+        }
         if (existingService != null && existingService.isRecording()) {
             viewModel.startPreparedStream(resultCode, data)
             return
@@ -1316,6 +1350,7 @@ class MainActivity : ComponentActivity() {
         const val STATE_PENDING_CAMERA_SOURCE = "pending_camera_source"
         const val STATE_PENDING_LIVE_SCREEN_SWITCH = "pending_live_screen_switch"
         const val STATE_PENDING_LIVE_AUDIO = "pending_live_audio"
+        const val STATE_PENDING_RESOLVED_ENDPOINTS = "pending_resolved_endpoints"
     }
 }
 

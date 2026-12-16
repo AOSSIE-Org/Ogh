@@ -204,6 +204,41 @@ internal sealed interface FinalizeResult {
     data class PublicationFailed(val handle: LocalRecordingHandle, val reason: String) : FinalizeResult
 }
 
+internal sealed interface TerminalRecordingOutcome {
+    data class Stopped(val saved: Boolean, val message: String?) : TerminalRecordingOutcome
+    data class Error(val message: String, val partialSaved: Boolean) : TerminalRecordingOutcome
+}
+
+internal class PendingPublicationQueue {
+    private val lock = Any()
+    private val pending = mutableListOf<LocalRecordingHandle>()
+    private val retrying = mutableSetOf<LocalRecordingHandle>()
+
+    fun recordIfFailed(result: FinalizeResult) {
+        if (result !is FinalizeResult.PublicationFailed) return
+        synchronized(lock) {
+            if (pending.none { it === result.handle }) {
+                pending.add(result.handle)
+            }
+        }
+    }
+
+    fun acquireRetryBatch(): List<LocalRecordingHandle> = synchronized(lock) {
+        pending.filter { it !in retrying }.also { retrying.addAll(it) }
+    }
+
+    fun finishRetry(handle: LocalRecordingHandle, saved: Boolean) {
+        synchronized(lock) {
+            retrying.remove(handle)
+            if (saved) {
+                pending.removeAll { it === handle }
+            }
+        }
+    }
+
+    fun snapshotPending(): List<LocalRecordingHandle> = synchronized(lock) { pending.toList() }
+}
+
 internal interface RecordingStorageBridge {
     fun probeSafDirectoryBytes(folderUri: String): Long?
     fun probeFileDescriptorBytes(fd: FileDescriptor): Long?
@@ -362,9 +397,45 @@ private class AndroidRecordingStorageBridge(context: Context) : RecordingStorage
 internal object LocalRecordingStorage {
     const val OGH_DIRECTORY = "Ogh"
     const val STAGING_DIRECTORY = "ogh_recordings"
+    const val LOW_STORAGE_REASON = "Low storage"
     private const val MP4_MIME_TYPE = "video/mp4"
     private const val MAX_LEGACY_FILENAME_ATTEMPTS = 1_000
     const val UNMEASURED_STORAGE_NOTICE = "Recording — free space check unavailable for selected folder"
+
+    fun resolveTerminalOutcome(
+        result: FinalizeResult,
+        reason: String?,
+        isError: Boolean,
+    ): TerminalRecordingOutcome = when (result) {
+        is FinalizeResult.Saved -> {
+            if (isError) {
+                val message = if (reason == LOW_STORAGE_REASON) {
+                    "Low storage — partial recording saved"
+                } else {
+                    reason ?: "Local recording failed"
+                }
+                TerminalRecordingOutcome.Error(message = message, partialSaved = true)
+            } else {
+                TerminalRecordingOutcome.Stopped(saved = true, message = reason)
+            }
+        }
+        is FinalizeResult.Discarded -> {
+            if (isError) {
+                val message = if (reason == LOW_STORAGE_REASON) {
+                    "Low storage — no video recorded"
+                } else {
+                    reason ?: "Local recording failed"
+                }
+                TerminalRecordingOutcome.Error(message = message, partialSaved = false)
+            } else {
+                TerminalRecordingOutcome.Stopped(saved = false, message = reason)
+            }
+        }
+        is FinalizeResult.PublicationFailed -> {
+            val failureMessage = if (reason != null) "$reason (${result.reason})" else result.reason
+            TerminalRecordingOutcome.Error(message = failureMessage, partialSaved = false)
+        }
+    }
 
     fun checkStartStorage(
         bridge: RecordingStorageBridge,

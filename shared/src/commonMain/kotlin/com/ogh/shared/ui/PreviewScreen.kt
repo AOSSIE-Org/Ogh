@@ -219,7 +219,7 @@ fun PreviewScreen(
                                 StreamingStats.formatDuration(state.recordingElapsedSeconds)
                             else -> null
                         }
-                        val bitrate = if (isStreamActive || state.recordingState == RecordingState.RECORDING) {
+                        val bitrate = if (isStreamActive) {
                             state.stats.formattedBitrate
                         } else {
                             null
@@ -285,8 +285,8 @@ private fun PreviewControls(
     val isPreparing = streamState == StreamState.PREPARING
     val isPaused = isVideoPaused || streamState == StreamState.PAUSED
     val isLive = streamState == StreamState.STREAMING || streamState == StreamState.PAUSED
-    val isRecordingPreparing = recordingState == RecordingState.PREPARING
-    val canChangeSource = !isPreparing && !isRecordingPreparing && !isSourceSwitching
+    val isRecordingBusy = recordingState == RecordingState.PREPARING || recordingState == RecordingState.SAVING
+    val canChangeSource = !isPreparing && !isRecordingBusy && !isSourceSwitching
     val enabledDestinations = destinations.filter(Destination::enabled)
     var confirmStop by remember { mutableStateOf(false) }
 
@@ -306,7 +306,7 @@ private fun PreviewControls(
             icon = OghIcon.MICROPHONE,
             offIcon = OghIcon.MICROPHONE_OFF,
             selected = audioSettings.enableMicrophone,
-            enabled = !isPreparing && !isRecordingPreparing,
+            enabled = !isPreparing && !isRecordingBusy,
             onClick = onToggleMicrophone,
             modifier = Modifier.weight(0.7f),
         )
@@ -315,7 +315,7 @@ private fun PreviewControls(
             icon = OghIcon.SPEAKER,
             offIcon = OghIcon.SPEAKER_OFF,
             selected = audioSettings.enableSystemAudio,
-            enabled = !isPreparing && !isRecordingPreparing,
+            enabled = !isPreparing && !isRecordingBusy,
             onClick = onToggleSystemAudio,
             modifier = Modifier.weight(1.3f),
         )
@@ -325,7 +325,7 @@ private fun PreviewControls(
             streamState = streamState,
             recordingState = recordingState,
             isLive = isLive,
-            canGoLive = enabledDestinations.isNotEmpty() && !isRecordingPreparing,
+            canGoLive = enabledDestinations.isNotEmpty() && !isRecordingBusy,
             isPaused = isPaused,
             isSourceSwitching = isSourceSwitching,
             onStartStream = onStartStream,
@@ -497,7 +497,10 @@ private fun RowScope.ActionButtons(
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit,
 ) {
-    val canToggleRecording = streamState != StreamState.PREPARING && !isSourceSwitching
+    val isStoppableRecording = recordingState == RecordingState.STARTING || recordingState == RecordingState.RECORDING
+    val canStartRecording = streamState != StreamState.PREPARING && !isSourceSwitching
+    val canStopRecording = isStoppableRecording && !isSourceSwitching
+    val canToggleRecording = if (isStoppableRecording) canStopRecording else canStartRecording
     if (isLive) {
         VideoVisibilityButton(
             isPaused = isPaused,
@@ -527,7 +530,7 @@ private fun RowScope.ActionButtons(
             Text("Stop", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     } else {
-        if (recordingState == RecordingState.RECORDING || isPaused) {
+        if (isStoppableRecording || isPaused) {
             VideoVisibilityButton(
                 isPaused = isPaused,
                 onPauseVideo = onPauseVideo,
@@ -588,24 +591,26 @@ private fun RecordButton(
     modifier: Modifier = Modifier,
 ) {
     val isPreparing = recordingState == RecordingState.PREPARING
+    val isSaving = recordingState == RecordingState.SAVING
+    val isStoppable = recordingState == RecordingState.STARTING || recordingState == RecordingState.RECORDING
     val isRecording = recordingState == RecordingState.RECORDING
-    val clickable = enabled && !isPreparing
+    val clickable = enabled && !isPreparing && !isSaving
     OutlinedButton(
-        onClick = if (isRecording) onStopRecording else onStartRecording,
+        onClick = if (isStoppable) onStopRecording else onStartRecording,
         enabled = clickable,
         modifier = modifier.height(ControlHeight),
         shape = MaterialTheme.shapes.large,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isRecording) OghColors.Error else OghColors.Outline,
+            color = if (isStoppable) OghColors.Error else OghColors.Outline,
         ),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (isRecording) OghColors.Error.copy(alpha = 0.18f) else Color.Transparent,
-            contentColor = if (isRecording) OghColors.Error else Color.White,
+            containerColor = if (isStoppable) OghColors.Error.copy(alpha = 0.18f) else Color.Transparent,
+            contentColor = if (isStoppable) OghColors.Error else Color.White,
         ),
         contentPadding = PaddingValues(horizontal = 6.dp),
     ) {
-        if (isPreparing) {
+        if (isPreparing || isSaving) {
             CircularProgressIndicator(
                 modifier = Modifier.size(18.dp),
                 color = Color.White,
@@ -613,8 +618,8 @@ private fun RecordButton(
             )
         } else {
             OghIconImage(
-                icon = if (isRecording) OghIcon.STOP else OghIcon.RECORD,
-                tint = if (isRecording) OghColors.Error else LocalContentColor.current,
+                icon = if (isStoppable) OghIcon.STOP else OghIcon.RECORD,
+                tint = if (isStoppable) OghColors.Error else LocalContentColor.current,
                 size = 18.dp,
             )
         }
@@ -622,7 +627,8 @@ private fun RecordButton(
         Text(
             text = when {
                 isPreparing -> "Preparing…"
-                isRecording -> "Stop Rec"
+                isSaving -> "Saving…"
+                isRecording || isStoppable -> "Stop Rec"
                 else -> "Record"
             },
             maxLines = 1,
@@ -732,8 +738,10 @@ private fun RecordingBadge(
     isVideoPaused: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val isPreparing = recordingState == RecordingState.PREPARING
-    val color = if (isPreparing || isVideoPaused) OghColors.Warning else OghColors.Error
+    val isBusyTransition = recordingState == RecordingState.PREPARING ||
+        recordingState == RecordingState.STARTING ||
+        recordingState == RecordingState.SAVING
+    val color = if (isBusyTransition || isVideoPaused) OghColors.Warning else OghColors.Error
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -748,7 +756,9 @@ private fun RecordingBadge(
         Spacer(Modifier.size(7.dp))
         Text(
             text = when {
-                isPreparing -> "PREPARING"
+                recordingState == RecordingState.PREPARING -> "PREPARING"
+                recordingState == RecordingState.STARTING -> "STARTING"
+                recordingState == RecordingState.SAVING -> "SAVING"
                 isVideoPaused -> "REC · HIDDEN"
                 else -> "REC"
             },
