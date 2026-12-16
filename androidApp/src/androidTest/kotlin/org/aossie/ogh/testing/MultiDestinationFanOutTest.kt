@@ -32,7 +32,7 @@ class MultiDestinationFanOutTest {
                 assertAwait(sinkA.awaitPublish(60_000)) { "Sink A never published: ${sinkA.snapshot()}" }
                 assertAwait(sinkB.awaitPublish(60_000)) { "Sink B never published: ${sinkB.snapshot()}" }
 
-                // Wait until both sinks overlap on >= 20 valid frames rather than independent counts.
+                // Wait until both sinks overlap on >= 20 valid frames and each has observed a keyframe.
                 var a = sinkA.snapshot()
                 var b = sinkB.snapshot()
                 assertAwait(
@@ -41,6 +41,8 @@ class MultiDestinationFanOutTest {
                         b = sinkB.snapshot()
                         a.videoFrames.size >= 30 &&
                             b.videoFrames.size >= 30 &&
+                            a.videoFrames.any(LocalRtmpSink.VideoFrame::keyFrame) &&
+                            b.videoFrames.any(LocalRtmpSink.VideoFrame::keyFrame) &&
                             countMatchingValidFrames(a.videoFrames, b.videoFrames) >= 20
                     },
                 ) {

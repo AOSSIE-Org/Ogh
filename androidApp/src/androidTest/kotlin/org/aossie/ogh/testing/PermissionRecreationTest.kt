@@ -67,7 +67,14 @@ class PermissionRecreationTest {
             assertAwait(sink.awaitPublish(timeoutMs = 60_000, count = 2)) {
                 "Second Go Live after recreation failed: ${sink.snapshot()}"
             }
-            assertAwait(sink.awaitVideoFrames(firstSessionFrames + 10, 45_000)) {
+            assertAwait(
+                sink.awaitVideoFrames(
+                    firstSessionFrames + 10,
+                    45_000,
+                    requireKeyframe = true,
+                    fromIndex = firstSessionFrames,
+                ),
+            ) {
                 "Second Go Live produced no new video: ${sink.snapshot()}"
             }
             val secondSnap = sink.snapshot()
