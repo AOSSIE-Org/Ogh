@@ -67,6 +67,7 @@ import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.StreamState
 import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -1028,46 +1029,37 @@ class MainActivity : ComponentActivity() {
     /** Creates short-lived provider broadcasts only after all capture permissions are granted. */
     private fun resolveEndpointsAndStartService(resultCode: Int?, data: Intent?) {
         lifecycleScope.launch {
-            runCatching { resolveProviderEndpoints() }
-                .onSuccess { endpoints ->
-                    viewModel.setProviderEndpoints(endpoints)
-                    startCaptureService(resultCode, data)
-                }
-                .onFailure { error ->
-                    val message = error.message ?: "Could not prepare connected accounts"
-                    viewModel.preparationFailed(message)
-                    Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
-                }
-        }
-    }
-
-    private fun startCaptureService(resultCode: Int?, data: Intent?) {
-        val video = viewModel.videoSettings.value
-        val audio = viewModel.audioSettings.value
-        val needsProjection = requiresMediaProjection(video, audio, Build.VERSION.SDK_INT)
-        val serviceIntent = ScreenCaptureService.startIntent(
-            this,
-            usesMediaProjection = needsProjection,
-            usesCamera = video.source.usesCamera,
-            usesMicrophone = audio.enableMicrophone,
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent)
-        } else {
-            startService(serviceIntent)
-        }
-
-        lifecycleScope.launch {
-            repeat(SERVICE_START_ATTEMPTS) {
-                if (ScreenCaptureService.instance != null) {
-                    viewModel.startPreparedStream(resultCode, data)
-                    return@launch
-                }
-                delay(SERVICE_START_POLL_MS)
-            }
-            viewModel.preparationFailed("Failed to start streaming service")
-            stopService(serviceIntent)
-            Toast.makeText(this@MainActivity, "Failed to start streaming service", Toast.LENGTH_SHORT).show()
+            val video = viewModel.videoSettings.value
+            val audio = viewModel.audioSettings.value
+            val needsProjection = requiresMediaProjection(video, audio, Build.VERSION.SDK_INT)
+            val serviceIntent = ScreenCaptureService.startIntent(
+                this@MainActivity,
+                usesMediaProjection = needsProjection,
+                usesCamera = video.source.usesCamera,
+                usesMicrophone = audio.enableMicrophone,
+            )
+            runPreparedServiceStartup(
+                resolveEndpoints = ::resolveProviderEndpoints,
+                onEndpointsResolved = viewModel::setProviderEndpoints,
+                startService = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(serviceIntent)
+                    } else {
+                        startService(serviceIntent)
+                    }
+                },
+                stopService = { stopService(serviceIntent) },
+                isServiceReady = { ScreenCaptureService.instance != null },
+                onServiceReady = { viewModel.startPreparedStream(resultCode, data) },
+                onPreparationFailed = { message, isError ->
+                    viewModel.preparationFailed(message, isError = isError)
+                    if (isError) {
+                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                    }
+                },
+                delayStep = { delay(SERVICE_START_POLL_MS) },
+                maxAttempts = SERVICE_START_ATTEMPTS,
+            )
         }
     }
 
@@ -1170,4 +1162,69 @@ internal fun nextCameraSource(
     if (cameras.isEmpty()) return null
     val currentIndex = cameras.indexOf(current)
     return if (currentIndex < 0) cameras.first() else cameras[(currentIndex + 1) % cameras.size]
+}
+
+/**
+ * Coordinates endpoint resolution, foreground service startup, and polling for
+ * [ScreenCaptureService] handoff while ensuring any failure, timeout, or
+ * coroutine cancellation recovers preparation state and cleans up a partially
+ * started service.
+ */
+internal suspend fun runPreparedServiceStartup(
+    resolveEndpoints: suspend () -> Map<DestinationType, String>,
+    onEndpointsResolved: (Map<DestinationType, String>) -> Unit,
+    startService: () -> Unit,
+    stopService: () -> Unit,
+    isServiceReady: () -> Boolean,
+    onServiceReady: () -> Unit,
+    onPreparationFailed: (message: String, isError: Boolean) -> Unit,
+    delayStep: suspend () -> Unit,
+    maxAttempts: Int,
+) {
+    var serviceStarted = false
+    var handedOff = false
+    try {
+        val endpoints = try {
+            resolveEndpoints()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            onPreparationFailed(error.message ?: "Could not prepare connected accounts", true)
+            return
+        }
+        onEndpointsResolved(endpoints)
+
+        try {
+            startService()
+            serviceStarted = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            onPreparationFailed(
+                error.message?.takeIf(String::isNotBlank) ?: "Failed to start streaming service",
+                true,
+            )
+            return
+        }
+
+        repeat(maxAttempts) {
+            if (isServiceReady()) {
+                handedOff = true
+                onServiceReady()
+                return
+            }
+            delayStep()
+        }
+
+        stopService()
+        onPreparationFailed("Failed to start streaming service", true)
+    } catch (cancelled: CancellationException) {
+        if (!handedOff) {
+            if (serviceStarted) {
+                runCatching { stopService() }
+            }
+            onPreparationFailed("Streaming preparation was cancelled", false)
+        }
+        throw cancelled
+    }
 }

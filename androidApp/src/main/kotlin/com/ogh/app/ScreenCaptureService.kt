@@ -380,16 +380,16 @@ class ScreenCaptureService : Service() {
         if (multiStream.isStreaming) stopStream()
         closeScreenSource()
         clearMediaProjection()
-        val projection = if (needsProjection) {
-            mediaProjectionManager.getMediaProjection(resultCode!!, data!!)
-                ?: run {
-                    Log.e(TAG, "Failed to obtain MediaProjection")
-                    return false
-                }
-        } else null
-        installMediaProjection(projection)
-
         return try {
+            val projection = if (needsProjection) {
+                mediaProjectionManager.getMediaProjection(resultCode!!, data!!)
+                    ?: run {
+                        Log.e(TAG, "Failed to obtain MediaProjection")
+                        return false
+                    }
+            } else null
+            installMediaProjection(projection)
+
             if (!canReusePreview) {
                 clearPreview()
                 multiStream.changeVideoSource(createVideoSource(selectedVideoSource, projection))
