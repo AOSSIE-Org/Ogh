@@ -16,7 +16,12 @@ continuous flow. It is pronounced approximately “ohg.”
 
 > By [Manul Sahu](https://github.com/manulsahu)
 
+
+<div align="center">
+
 https://github.com/user-attachments/assets/9e8a16a1-34c3-4eb8-af97-001fa7e13671
+
+</div>
 
 ## Features
 
