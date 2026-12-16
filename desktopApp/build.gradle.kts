@@ -1,3 +1,4 @@
+import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -10,30 +11,34 @@ val appVersionName = providers.environmentVariable("APP_VERSION_NAME")
     .orElse("0.1.0")
     .get()
 
+fun normalizePublicRepositoryUrl(raw: String): String {
+    val trimmed = raw.trim().removeSuffix(".git").trimEnd('/')
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.startsWith("git@")) {
+        val (host, path) = trimmed.removePrefix("git@").split(":", limit = 2)
+        return if (host.isNotBlank() && path.isNotBlank()) "https://$host/$path" else ""
+    }
+    return runCatching {
+        val uri = URI(trimmed)
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host
+        if (scheme !in setOf("http", "https", "ssh") || host.isNullOrBlank()) return@runCatching ""
+        val targetScheme = if (scheme == "ssh") "https" else scheme
+        val port = if (uri.port > 0 && scheme != "ssh") ":${uri.port}" else ""
+        val path = uri.rawPath.orEmpty().removeSuffix(".git").trimEnd('/')
+        "$targetScheme://$host$port$path"
+    }.getOrDefault("")
+}
+
 val repositoryUrlFromGit = providers.exec {
     commandLine("git", "remote", "get-url", "origin")
     isIgnoreExitValue = true
-}.standardOutput.asText.map { raw ->
-    val remote = raw.trim()
-    if (remote.isEmpty()) {
-        ""
-    } else {
-        when {
-            remote.startsWith("git@") -> {
-                val (host, path) = remote.removePrefix("git@").split(":", limit = 2)
-                "https://$host/$path"
-            }
-            else -> remote
-        }.removeSuffix(".git").trimEnd('/')
-    }
-}.getOrElse("")
+}.standardOutput.asText.map(::normalizePublicRepositoryUrl).getOrElse("")
 
 val appRepositoryUrl = providers.environmentVariable("APP_REPOSITORY_URL")
     .orElse(repositoryUrlFromGit)
+    .map(::normalizePublicRepositoryUrl)
     .get()
-    .trim()
-    .removeSuffix(".git")
-    .trimEnd('/')
 
 val generatedResourcesDir = layout.buildDirectory.dir("generated/ogh-desktop/resources")
 

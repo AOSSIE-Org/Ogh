@@ -11,6 +11,8 @@ import java.nio.file.Files
 import java.nio.file.Paths
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 
 class DesktopSettingsStoreTest {
@@ -78,6 +80,20 @@ class DesktopSettingsStoreTest {
             Files.writeString(file, "{not-valid-json", StandardCharsets.UTF_8)
             val store = DesktopSettingsStore(file)
             assertEquals(AppSettings(), store.load())
+            assertFalse(store.lastLoadFailed)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun load_unreadablePath_marksLastLoadFailed() = runTest {
+        val tempDir = Files.createTempDirectory("ogh-desktop-unreadable-test")
+        try {
+            val directoryAtFilePath = Files.createDirectory(tempDir.resolve("app_settings.json"))
+            val store = DesktopSettingsStore(directoryAtFilePath)
+            assertEquals(AppSettings(), store.load())
+            assertTrue(store.lastLoadFailed)
         } finally {
             tempDir.toFile().deleteRecursively()
         }

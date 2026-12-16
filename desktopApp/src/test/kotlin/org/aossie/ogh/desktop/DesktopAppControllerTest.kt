@@ -155,6 +155,8 @@ class DesktopAppControllerTest {
             assertNotNull(controller.addDestination("Early", "rtmp://127.0.0.1/live", "key"))
             controller.updateVideoSettings(VideoSettings(resolution = Resolution.LOW_360))
             controller.updateStreamMetadata(StreamMetadata(title = "Overwritten"))
+            assertEquals(VideoSettings(), controller.videoSettings.value)
+            assertEquals(StreamMetadata(), controller.streamMetadata.value)
 
             controller.shutdown()
             assertEquals(persisted, store.saved)
@@ -198,10 +200,80 @@ class DesktopAppControllerTest {
     }
 
     @Test
+    fun unreadableSettingsOnLoad_doNotOverwriteOnEditOrShutdown() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            var saveAttempts = 0
+            val unreadableStore = object : AppSettingsStore {
+                override suspend fun load(): AppSettings {
+                    throw IOException("Permission denied")
+                }
+
+                override suspend fun save(settings: AppSettings) {
+                    saveAttempts++
+                }
+            }
+            val controller = DesktopAppController(
+                settingsStore = unreadableStore,
+                destinationStore = DesktopDestinationStore(),
+                mainDispatcher = dispatcher,
+            )
+
+            controller.initialize()
+            assertTrue(controller.settingsLoaded.value)
+            assertNotNull(controller.settingsWarning.value)
+
+            controller.updateVideoSettings(VideoSettings(resolution = Resolution.UHD_2160))
+            advanceUntilIdle()
+            controller.shutdown()
+
+            assertEquals(0, saveAttempts)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun failedSave_surfacesWarningUntilLaterSaveSucceeds() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            var shouldFail = true
+            val store = object : AppSettingsStore {
+                override suspend fun load(): AppSettings = AppSettings()
+                override suspend fun save(settings: AppSettings) {
+                    if (shouldFail) throw IOException("Read-only directory")
+                }
+            }
+            val controller = DesktopAppController(
+                settingsStore = store,
+                destinationStore = DesktopDestinationStore(),
+                mainDispatcher = dispatcher,
+            )
+
+            controller.initialize()
+            controller.updateVideoSettings(VideoSettings(resolution = Resolution.FHD_1080))
+            advanceUntilIdle()
+            assertNotNull(controller.settingsWarning.value)
+
+            shouldFail = false
+            controller.updateVideoSettings(VideoSettings(resolution = Resolution.HD_720))
+            advanceUntilIdle()
+            assertEquals(null, controller.settingsWarning.value)
+
+            controller.shutdown()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun openableWebUrl_acceptsOnlyHttpAndHttpsWithHost() {
         assertTrue(isOpenableWebUrl("https://github.com/AOSSIE-Org/Ogh"))
         assertTrue(isOpenableWebUrl("https://github.com/AOSSIE-Org/Ogh/issues"))
         assertFalse(isOpenableWebUrl(""))
+        assertFalse(isOpenableWebUrl("ssh://git@github.com/AOSSIE-Org/Ogh.git"))
         assertFalse(isOpenableWebUrl("file:///etc/passwd"))
         assertFalse(isOpenableWebUrl("javascript:alert(1)"))
     }

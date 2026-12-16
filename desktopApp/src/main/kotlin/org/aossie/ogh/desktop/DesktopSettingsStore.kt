@@ -24,16 +24,28 @@ class DesktopSettingsStore(
     private val settingsFile: Path = DesktopPaths.configDirectory().resolve("app_settings.json"),
 ) : AppSettingsStore {
 
+    /**
+     * True when the most recent [load] encountered an existing settings file that
+     * could not be read, so callers must not overwrite it with fallback defaults.
+     */
+    @Volatile
+    var lastLoadFailed: Boolean = false
+        private set
+
     override suspend fun load(): AppSettings = withContext(Dispatchers.IO) {
         if (!Files.exists(settingsFile)) {
+            lastLoadFailed = false
             return@withContext AppSettings()
         }
-        runCatching {
+        try {
             val content = Files.readString(settingsFile, StandardCharsets.UTF_8)
+            lastLoadFailed = false
             SettingsJsonCodec.decode(content)
-        }.onFailure { error ->
-            LOGGER.log(Level.WARNING, "Failed to read desktop settings; using defaults", error)
-        }.getOrDefault(AppSettings())
+        } catch (error: Exception) {
+            lastLoadFailed = true
+            LOGGER.log(Level.WARNING, "Failed to read desktop settings; using defaults without overwriting", error)
+            AppSettings()
+        }
     }
 
     override suspend fun save(settings: AppSettings) {

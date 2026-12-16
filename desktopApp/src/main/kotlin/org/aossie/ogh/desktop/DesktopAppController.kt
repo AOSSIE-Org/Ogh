@@ -101,6 +101,12 @@ class DesktopAppController(
     private val _settingsLoaded = MutableStateFlow(false)
     val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
 
+    private val _settingsWarning = MutableStateFlow<String?>(null)
+    val settingsWarning: StateFlow<String?> = _settingsWarning.asStateFlow()
+
+    @Volatile
+    private var canPersistSettings = false
+
     private val _navState = MutableStateFlow(OghNavigationState(currentScreen = Screen.SETTINGS))
     val navState: StateFlow<OghNavigationState> = _navState.asStateFlow()
 
@@ -111,7 +117,18 @@ class DesktopAppController(
         if (!started.compareAndSet(false, true)) return
         mediaBackend.setListener(this)
 
-        val loadedSettings = settingsStore.load()
+        val loadResult = runCatching { settingsStore.load() }
+        val readFailed = loadResult.isFailure || (settingsStore as? DesktopSettingsStore)?.lastLoadFailed == true
+        val loadedSettings = loadResult.getOrElse { error ->
+            LOGGER.log(Level.WARNING, "Failed to load desktop settings; keeping existing file untouched", error)
+            AppSettings()
+        }
+        canPersistSettings = !readFailed
+        _settingsWarning.value = if (readFailed) {
+            "Saved desktop settings could not be read; changes will not overwrite the existing file."
+        } else {
+            null
+        }
         _videoSettings.value = loadedSettings.videoSettings
         _audioSettings.value = loadedSettings.audioSettings
         _streamMetadata.value = loadedSettings.streamMetadata
@@ -140,10 +157,11 @@ class DesktopAppController(
                         LOGGER.log(Level.WARNING, "Failed to stop desktop media session", it)
                     }
             }
-            if (_settingsLoaded.value) {
+            if (_settingsLoaded.value && canPersistSettings) {
                 persistenceMutex.withLock {
                     runCatching { settingsStore.save(currentSettingsSnapshot()) }
                         .onFailure {
+                            _settingsWarning.value = SETTINGS_SAVE_FAILED_MESSAGE
                             LOGGER.log(Level.WARNING, "Failed to flush desktop settings on exit", it)
                         }
                 }
@@ -469,11 +487,20 @@ class DesktopAppController(
     )
 
     private fun persistSettingsAsync() {
+        if (!canPersistSettings) return
         val snapshot = currentSettingsSnapshot()
         scope.launch {
             persistenceMutex.withLock {
                 runCatching { settingsStore.save(snapshot) }
-                    .onFailure { LOGGER.log(Level.WARNING, "Failed to persist desktop settings", it) }
+                    .onSuccess {
+                        if (currentSettingsSnapshot() == snapshot) {
+                            _settingsWarning.value = null
+                        }
+                    }
+                    .onFailure {
+                        _settingsWarning.value = SETTINGS_SAVE_FAILED_MESSAGE
+                        LOGGER.log(Level.WARNING, "Failed to persist desktop settings", it)
+                    }
             }
         }
     }
@@ -488,6 +515,7 @@ class DesktopAppController(
     private companion object {
         const val CONFIGURATION_LOCKED_MESSAGE = "Stop streaming to change setup."
         const val SETTINGS_LOADING_MESSAGE = "Settings are still loading. Try again in a moment."
+        const val SETTINGS_SAVE_FAILED_MESSAGE = "Could not save desktop settings to disk."
         val LIVE_STATES = setOf(StreamState.STREAMING, StreamState.PAUSED)
         val LOGGER: Logger = Logger.getLogger(DesktopAppController::class.java.name)
     }

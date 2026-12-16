@@ -2,10 +2,14 @@ package org.aossie.ogh.desktop
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -13,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import com.ogh.shared.domain.PlatformCapabilities
 import com.ogh.shared.ui.AboutScreen
 import com.ogh.shared.ui.AboutUiState
@@ -47,6 +52,7 @@ fun DesktopApp(
     val streamMetadata by controller.streamMetadata.collectAsState()
     val capabilities by controller.capabilities.collectAsState()
     val settingsLoaded by controller.settingsLoaded.collectAsState()
+    val settingsWarning by controller.settingsWarning.collectAsState()
     val navState by controller.navState.collectAsState()
 
     OghTheme {
@@ -75,12 +81,26 @@ fun DesktopApp(
                 }
             },
         ) { innerPadding ->
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                when (navState.currentScreen) {
+                settingsWarning?.let { warning ->
+                    Surface(
+                        color = OghColors.SurfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = warning,
+                            color = OghColors.Warning,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (navState.currentScreen) {
                     Screen.PREVIEW -> PreviewScreen(
                         state = PreviewUiState(
                             streamState = streamState,
@@ -176,7 +196,7 @@ fun DesktopApp(
                             buildType = "Desktop JVM",
                             platform = buildInfo.osDisplayName,
                             minimumPlatform = "Java 17 (Desktop)",
-                            repositoryUrl = buildInfo.repositoryUrl,
+                            repositoryUrl = buildInfo.repositoryUrl.takeIf(::isOpenableWebUrl).orEmpty(),
                             tagline = "Open-source local-first live streaming",
                             privacySummary =
                                 "Ogh desktop stores non-secret preferences locally. Manual RTMP stream keys are kept in memory for the current session only until OS-backed secure storage is configured. Ogh operates no analytics, advertising, account, or media-relay service.",
@@ -184,6 +204,7 @@ fun DesktopApp(
                         onOpenUrl = onOpenUrl,
                         onBack = controller::navigateBack,
                     )
+                }
                 }
             }
         }
