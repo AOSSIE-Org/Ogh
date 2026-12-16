@@ -5,13 +5,19 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,11 +26,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ogh.shared.ui.theme.OghColors
 import com.ogh.shared.domain.Destination
+import kotlinx.coroutines.flow.drop
 
 /**
  * Screen for adding or editing an RTMP destination.
@@ -45,21 +51,34 @@ fun DestinationFormScreen(
     onBack: () -> Unit,
 ) {
     val isEditing = existing != null
+    val formKey = existing?.id
 
     // Generate a random name for new destinations
-    val defaultName = remember(existing?.id) {
+    val defaultName = remember(formKey) {
         val adjectives = listOf("Red", "Blue", "Fast", "Chill", "Live", "Night", "Epic", "Pixel")
         val nouns = listOf("Stream", "Cast", "Wave", "Beam", "Flow", "Pulse", "Feed", "Link")
         "${adjectives.random()} ${nouns.random()}"
     }
 
-    var name by remember(existing?.id) { mutableStateOf(existing?.name ?: defaultName) }
-    var url by remember(existing?.id) { mutableStateOf(existing?.rtmpUrl.orEmpty()) }
-    var key by remember(existing?.id) { mutableStateOf(existing?.streamKey ?: "") }
-    var colorHex by remember(existing?.id) {
+    val nameState = key(formKey) { rememberTextFieldState(existing?.name ?: defaultName) }
+    val urlState = key(formKey) { rememberTextFieldState(existing?.rtmpUrl.orEmpty()) }
+    val keyState = key(formKey) { rememberTextFieldState(existing?.streamKey.orEmpty()) }
+    var colorHex by remember(formKey) {
         mutableStateOf(existing?.colorHex ?: Destination.DEFAULT_COLOR_HEX)
     }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember(formKey) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(nameState, urlState, keyState) {
+        snapshotFlow {
+            Triple(
+                nameState.text.toString(),
+                urlState.text.toString(),
+                keyState.text.toString(),
+            )
+        }
+            .drop(1)
+            .collect { errorMessage = null }
+    }
 
     val colorOptions = listOf(
         Destination.DEFAULT_COLOR_HEX,
@@ -118,11 +137,10 @@ fun DestinationFormScreen(
             )
 
             OutlinedTextField(
-                value = name,
-                onValueChange = { name = it; errorMessage = null },
+                state = nameState,
                 label = { Text("Destination Name") },
                 placeholder = { Text("e.g. YouTube, Twitch, Kick") },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(8.dp),
@@ -130,11 +148,10 @@ fun DestinationFormScreen(
             )
 
             OutlinedTextField(
-                value = url,
-                onValueChange = { url = it; errorMessage = null },
+                state = urlState,
                 label = { Text("RTMP URL") },
                 placeholder = { Text("rtmp://a.rtmp.youtube.com/live2") },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Uri,
                     imeAction = ImeAction.Next,
@@ -144,14 +161,13 @@ fun DestinationFormScreen(
                 colors = formFieldColors(),
             )
 
-            OutlinedTextField(
-                value = key,
-                onValueChange = { key = it; errorMessage = null },
+            OutlinedSecureTextField(
+                state = keyState,
                 label = { Text("Stream Key") },
                 placeholder = { Text("xxxx-xxxx-xxxx-xxxx") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+                textObfuscationMode = TextObfuscationMode.Hidden,
                 keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
                     keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Next,
                 ),
@@ -210,7 +226,13 @@ fun DestinationFormScreen(
             // Save button
             Button(
                 onClick = {
-                    val error = onSubmit(existing, name, url, key, colorHex)
+                    val error = onSubmit(
+                        existing,
+                        nameState.text.toString(),
+                        urlState.text.toString(),
+                        keyState.text.toString(),
+                        colorHex,
+                    )
                     if (error != null) {
                         errorMessage = error
                     } else {

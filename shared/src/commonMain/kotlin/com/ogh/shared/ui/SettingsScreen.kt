@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,10 +40,13 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -206,6 +212,41 @@ private fun StreamDetailsCard(
     metadata: StreamMetadata,
     onMetadataChanged: (StreamMetadata) -> Unit,
 ) {
+    val titleState = rememberTextFieldState(metadata.title)
+    val descriptionState = rememberTextFieldState(metadata.description)
+    val titleSync = remember { ExternalTextSync(metadata.title) }
+    val descriptionSync = remember { ExternalTextSync(metadata.description) }
+    val latestMetadata by rememberUpdatedState(metadata)
+    val latestOnMetadataChanged by rememberUpdatedState(onMetadataChanged)
+
+    LaunchedEffect(metadata.title) {
+        if (titleSync.onExternalValue(metadata.title) &&
+            titleState.text.toString() != metadata.title
+        ) {
+            titleState.setTextAndPlaceCursorAtEnd(metadata.title)
+        }
+    }
+    LaunchedEffect(metadata.description) {
+        if (descriptionSync.onExternalValue(metadata.description) &&
+            descriptionState.text.toString() != metadata.description
+        ) {
+            descriptionState.setTextAndPlaceCursorAtEnd(metadata.description)
+        }
+    }
+    LaunchedEffect(titleState, descriptionState) {
+        snapshotFlow {
+            titleState.text.toString() to descriptionState.text.toString()
+        }.collect { (title, description) ->
+            val titleChanged = titleSync.onLocalChange(title)
+            val descriptionChanged = descriptionSync.onLocalChange(description)
+            if (titleChanged || descriptionChanged) {
+                latestOnMetadataChanged(
+                    latestMetadata.copy(title = title, description = description),
+                )
+            }
+        }
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(8.dp),
@@ -217,20 +258,20 @@ private fun StreamDetailsCard(
         ) {
             Text("Stream details", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(
-                value = metadata.title,
-                onValueChange = { onMetadataChanged(metadata.copy(title = it)) },
+                state = titleState,
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Title") },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 shape = RoundedCornerShape(8.dp),
             )
             OutlinedTextField(
-                value = metadata.description,
-                onValueChange = { onMetadataChanged(metadata.copy(description = it)) },
+                state = descriptionState,
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Description") },
-                minLines = 1,
-                maxLines = 3,
+                lineLimits = TextFieldLineLimits.MultiLine(
+                    minHeightInLines = 1,
+                    maxHeightInLines = 3,
+                ),
                 shape = RoundedCornerShape(8.dp),
             )
             ChoiceChips(
@@ -238,14 +279,30 @@ private fun StreamDetailsCard(
                 selected = metadata.privacyStatus,
                 options = PrivacyStatus.entries,
                 optionLabel = PrivacyStatus::displayName,
-                onSelected = { onMetadataChanged(metadata.copy(privacyStatus = it)) },
+                onSelected = {
+                    onMetadataChanged(
+                        metadata.copy(
+                            title = titleState.text.toString(),
+                            description = descriptionState.text.toString(),
+                            privacyStatus = it,
+                        ),
+                    )
+                },
             )
             ChoiceChips(
                 label = "Latency",
                 selected = metadata.latencyMode,
                 options = LatencyMode.entries,
                 optionLabel = LatencyMode::displayName,
-                onSelected = { onMetadataChanged(metadata.copy(latencyMode = it)) },
+                onSelected = {
+                    onMetadataChanged(
+                        metadata.copy(
+                            title = titleState.text.toString(),
+                            description = descriptionState.text.toString(),
+                            latencyMode = it,
+                        ),
+                    )
+                },
             )
             Text(
                 text = "These details apply to connected platforms; manual RTMP servers ignore them.",
