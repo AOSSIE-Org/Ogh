@@ -1,0 +1,240 @@
+package org.aossie.ogh
+
+import com.ogh.shared.domain.RecordingPolicy
+import com.ogh.shared.domain.StorageCheck
+import java.io.File
+import java.io.FileDescriptor
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class LocalRecordingStorageTest {
+
+    @Test
+    fun reserveUniqueLegacyFile_preventsTimestampCollisionOverwrite() {
+        val dir = Files.createTempDirectory("ogh-legacy-test").toFile()
+        try {
+            val first = LocalRecordingStorage.reserveUniqueLegacyFile(dir, "20261215_120000")
+            val second = LocalRecordingStorage.reserveUniqueLegacyFile(dir, "20261215_120000")
+            val third = LocalRecordingStorage.reserveUniqueLegacyFile(dir, "20261215_120000")
+
+            assertEquals("Ogh_20261215_120000.mp4", first.name)
+            assertEquals("Ogh_20261215_120000_1.mp4", second.name)
+            assertEquals("Ogh_20261215_120000_2.mp4", third.name)
+            assertNotEquals(first.absolutePath, second.absolutePath)
+            assertTrue(first.exists() && second.exists() && third.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun safSelectedFolder_belowApi26_usesStagingFileAndExportsOnFinalize() {
+        val root = Files.createTempDirectory("ogh-saf-stage").toFile()
+        try {
+            val bridge = FakeRecordingStorageBridge(root).apply {
+                safDirectoryBytes = RecordingPolicy.MIN_START_FREE_BYTES + 1_000L
+                stagingDirBytes = RecordingPolicy.MIN_START_FREE_BYTES + 1_000L
+            }
+
+            val handle = LocalRecordingStorage.openRecordingHandle(
+                bridge = bridge,
+                folderUri = "content://tree/custom",
+                sdkInt = 25,
+                timestamp = "20261215_120000",
+            ).getOrThrow()
+
+            assertNull(handle.fileDescriptor)
+            val stagingFile = assertNotNull(handle.stagingFile)
+            assertTrue(stagingFile.exists())
+            assertEquals(stagingFile.absolutePath, handle.filePath)
+
+            stagingFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+            handle.hasMuxedFrames = true
+
+            val result = LocalRecordingStorage.finalizeRecordingHandle(bridge, handle, sdkInt = 25)
+            assertEquals(FinalizeResult.Saved, result)
+            assertFalse(stagingFile.exists())
+            assertEquals(listOf(1, 2, 3, 4), bridge.exportedSafData[handle.safUri]?.map { it.toInt() })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun safSelectedFolder_belowApi26_retainsStagingHandleWhenExportFailsAndRetries() {
+        val root = Files.createTempDirectory("ogh-saf-retry").toFile()
+        try {
+            val bridge = FakeRecordingStorageBridge(root).apply {
+                safDirectoryBytes = RecordingPolicy.MIN_START_FREE_BYTES + 1_000L
+                stagingDirBytes = RecordingPolicy.MIN_START_FREE_BYTES + 1_000L
+                failSafCopy = true
+            }
+
+            val handle = LocalRecordingStorage.openRecordingHandle(
+                bridge = bridge,
+                folderUri = "content://tree/custom",
+                sdkInt = 24,
+                timestamp = "20261215_120000",
+            ).getOrThrow()
+
+            val stagingFile = assertNotNull(handle.stagingFile)
+            stagingFile.writeBytes(byteArrayOf(9, 8, 7))
+            handle.hasMuxedFrames = true
+
+            val failed = LocalRecordingStorage.finalizeRecordingHandle(bridge, handle, sdkInt = 24)
+            assertTrue(failed is FinalizeResult.PublicationFailed)
+            assertTrue(stagingFile.exists())
+
+            bridge.failSafCopy = false
+            val retried = LocalRecordingStorage.publishRecordingHandle(bridge, failed.handle, sdkInt = 24)
+            assertEquals(FinalizeResult.Saved, retried)
+            assertFalse(stagingFile.exists())
+            assertEquals(listOf(9, 8, 7), bridge.exportedSafData[handle.safUri]?.map { it.toInt() })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun safSelectedFolder_unmeasuredDoesNotFallbackToLowPrimaryVolume() {
+        val root = Files.createTempDirectory("ogh-saf-unmeasured").toFile()
+        try {
+            val bridge = FakeRecordingStorageBridge(root).apply {
+                safDirectoryBytes = null
+                fdBytes = null
+                primaryBytes = 100L // Very low primary storage must NOT block or stop SAF folder.
+            }
+
+            val handle = LocalRecordingStorage.openRecordingHandle(
+                bridge = bridge,
+                folderUri = "content://tree/sd",
+                sdkInt = 30,
+                timestamp = "20261215_120000",
+            ).getOrThrow()
+
+            assertTrue(handle.storageCheckUnmeasured)
+            val activeCheck = LocalRecordingStorage.checkActiveRecordingStorage(bridge, handle)
+            assertEquals(StorageCheck.Unmeasured, activeCheck)
+            assertTrue(RecordingPolicy.hasSufficientSpaceWhileRecording(activeCheck))
+
+            // Empty recording with no muxed frames must delete the SAF document.
+            val discarded = LocalRecordingStorage.finalizeRecordingHandle(bridge, handle, sdkInt = 30)
+            assertEquals(FinalizeResult.Discarded, discarded)
+            assertTrue(handle.safUri in bridge.deletedSafUris)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mediaStorePublication_handlesZeroRowsAndExceptionsAndSupportsRetry() {
+        val root = Files.createTempDirectory("ogh-mediastore").toFile()
+        try {
+            val bridge = FakeRecordingStorageBridge(root).apply {
+                primaryBytes = RecordingPolicy.MIN_START_FREE_BYTES + 1_000L
+                mediaStoreUpdateRows = 0
+            }
+
+            val handle = LocalRecordingStorage.openRecordingHandle(
+                bridge = bridge,
+                folderUri = null,
+                sdkInt = 34,
+                timestamp = "20261215_120000",
+            ).getOrThrow()
+            handle.hasMuxedFrames = true
+            (handle.descriptor as FakeDescriptor).size = 256L
+
+            val zeroRowsResult = LocalRecordingStorage.finalizeRecordingHandle(bridge, handle, sdkInt = 34)
+            assertTrue(zeroRowsResult is FinalizeResult.PublicationFailed)
+            assertFalse(handle.mediaStoreUri in bridge.deletedMediaStoreUris)
+
+            bridge.mediaStoreUpdateRows = 1
+            bridge.failMediaStoreUpdate = true
+            val exceptionResult = LocalRecordingStorage.publishRecordingHandle(
+                bridge,
+                zeroRowsResult.handle,
+                sdkInt = 34,
+            )
+            assertTrue(exceptionResult is FinalizeResult.PublicationFailed)
+
+            bridge.failMediaStoreUpdate = false
+            val retrySuccess = LocalRecordingStorage.publishRecordingHandle(
+                bridge,
+                exceptionResult.handle,
+                sdkInt = 34,
+            )
+            assertEquals(FinalizeResult.Saved, retrySuccess)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private class FakeDescriptor(var size: Long = 0L) : RecordingDescriptor {
+        var closed = false
+        override val fileDescriptor: FileDescriptor = FileDescriptor()
+        override val statSize: Long get() = size
+        override fun close() {
+            closed = true
+        }
+    }
+
+    private class FakeRecordingStorageBridge(private val root: File) : RecordingStorageBridge {
+        var safDirectoryBytes: Long? = null
+        var fdBytes: Long? = null
+        var primaryBytes: Long = 100L * 1024L * 1024L
+        var stagingDirBytes: Long = 100L * 1024L * 1024L
+        var mediaStoreUpdateRows: Int = 1
+        var failMediaStoreUpdate: Boolean = false
+        var failSafCopy: Boolean = false
+
+        val deletedMediaStoreUris = mutableListOf<String>()
+        val deletedSafUris = mutableListOf<String>()
+        val exportedSafData = mutableMapOf<String, ByteArray>()
+        private var counter = 0
+
+        override fun probeSafDirectoryBytes(folderUri: String): Long? = safDirectoryBytes
+        override fun probeFileDescriptorBytes(fd: FileDescriptor): Long? = fdBytes
+        override fun availableBytesForDirectory(dir: File): Long = stagingDirBytes
+        override fun primaryMoviesAvailableBytes(): Long = primaryBytes
+        override fun legacyMoviesOghDirectory(): File = File(root, "Movies/Ogh")
+        override fun stagingDirectory(): File = File(root, "cache/ogh_recordings")
+
+        override fun createSafDocument(folderUri: String, fileName: String, mimeType: String): String =
+            "$folderUri/doc_${++counter}_$fileName"
+
+        override fun openSafDescriptor(uri: String): RecordingDescriptor = FakeDescriptor()
+
+        override fun createMediaStoreVideo(
+            fileName: String,
+            mimeType: String,
+            relativeDir: String,
+        ): Pair<String, RecordingDescriptor> = "content://media/external/video/${++counter}" to FakeDescriptor()
+
+        override fun clearMediaStorePending(uri: String): Int {
+            if (failMediaStoreUpdate) error("resolver failure")
+            return mediaStoreUpdateRows
+        }
+
+        override fun copyFileToSaf(source: File, destinationUri: String): Long {
+            if (failSafCopy) error("copy failure")
+            val bytes = source.readBytes()
+            exportedSafData[destinationUri] = bytes
+            return bytes.size.toLong()
+        }
+
+        override fun scanLegacyFile(file: File, mimeType: String) = Unit
+        override fun deleteMediaStore(uri: String) {
+            deletedMediaStoreUris.add(uri)
+        }
+
+        override fun deleteSafDocument(uri: String) {
+            deletedSafUris.add(uri)
+        }
+    }
+}

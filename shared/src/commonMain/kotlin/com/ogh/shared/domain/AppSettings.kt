@@ -32,6 +32,7 @@ data class VideoSettings(
     val lockOrientation: Boolean = true,
     val keepScreenAwake: Boolean = true,
     val pauseImageUri: String? = null,
+    val recordingFolderUri: String? = null,
 )
 
 /** Video inputs supported without introducing a second encoding pipeline. */

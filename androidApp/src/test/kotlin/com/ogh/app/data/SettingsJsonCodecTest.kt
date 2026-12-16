@@ -24,6 +24,7 @@ class SettingsJsonCodecTest {
                 lockOrientation = false,
                 keepScreenAwake = false,
                 pauseImageUri = "content://images/pause",
+                recordingFolderUri = "content://folders/ogh",
             ),
             audioSettings = AudioSettings(
                 enableMicrophone = false,

@@ -6,6 +6,7 @@ import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.LatencyMode
 import com.ogh.shared.domain.PrivacyStatus
+import com.ogh.shared.domain.RecordingState
 import com.ogh.shared.domain.StreamMetadata
 import com.ogh.shared.domain.StreamingProvider
 import com.ogh.shared.domain.DestinationConnectionStatus
@@ -434,6 +435,192 @@ class StreamViewModelTest {
         vm.updateDestinationStatus("dest-1", DestinationConnectionStatus.LIVE)
 
         assertTrue(vm.destinationStatuses.value.isEmpty())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun beginPreparingRecording_locksConfigurationAndAllowsStreamTransition() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val vm = StreamViewModel()
+        try {
+            vm.addDestination("Primary", "rtmps://example.com/live", "key")
+            val originalVideo = vm.videoSettings.value
+
+            assertTrue(vm.beginPreparingRecording())
+            assertEquals(RecordingState.PREPARING, vm.recordingState.value)
+
+            vm.updateVideoSettings(originalVideo.copy(fps = 60))
+            assertEquals(originalVideo, vm.videoSettings.value)
+
+            vm.onRecordingStarted()
+            runCurrent()
+            assertEquals(RecordingState.RECORDING, vm.recordingState.value)
+            assertTrue(vm.beginPreparing())
+        } finally {
+            vm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun activeStream_allowsPreparingRecording() {
+        val vm = StreamViewModel()
+        vm.onConnectionSuccess()
+
+        assertTrue(vm.beginPreparingRecording())
+        assertEquals(RecordingState.PREPARING, vm.recordingState.value)
+        assertEquals(StreamState.STREAMING, vm.streamState.value)
+    }
+
+    @Test
+    fun startPreparedRecording_withoutRecordRequest_isIgnored() {
+        val vm = StreamViewModel()
+        vm.startPreparedRecording()
+        assertEquals(RecordingState.IDLE, vm.recordingState.value)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun recordingCallbacks_updateStateAndStatus() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val vm = StreamViewModel()
+        try {
+            assertTrue(vm.beginPreparingRecording())
+
+            vm.onRecordingStarted()
+            runCurrent()
+            assertEquals(RecordingState.RECORDING, vm.recordingState.value)
+
+            vm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+            assertEquals(RecordingState.STOPPED, vm.recordingState.value)
+            assertEquals("Recording saved", vm.statusMessage.value)
+
+            vm.onRecordingError("Low storage — partial recording saved", partialSaved = true)
+            assertEquals(RecordingState.ERROR, vm.recordingState.value)
+            assertEquals("Low storage — partial recording saved", vm.statusMessage.value)
+        } finally {
+            vm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun recordingErrorsWhileLive_showFailureWithoutEndingLiveStream() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val vm = StreamViewModel()
+        try {
+            vm.onConnectionSuccess()
+            assertEquals(StreamState.STREAMING, vm.streamState.value)
+
+            assertTrue(vm.beginPreparingRecording())
+            vm.recordingPreparationFailed("Not enough free storage space to record")
+            assertEquals(RecordingState.ERROR, vm.recordingState.value)
+            assertEquals(StreamState.STREAMING, vm.streamState.value)
+            assertEquals("Not enough free storage space to record", vm.statusMessage.value)
+
+            assertTrue(vm.beginPreparingRecording())
+            vm.onRecordingStarted()
+            runCurrent()
+            vm.onRecordingError("Could not publish recording to MediaStore", partialSaved = false)
+            runCurrent()
+            assertEquals(RecordingState.ERROR, vm.recordingState.value)
+            assertEquals(StreamState.STREAMING, vm.streamState.value)
+            assertEquals("Could not publish recording to MediaStore", vm.statusMessage.value)
+        } finally {
+            vm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun videoPauseState_survivesStreamStopWhileRecordingAndResumesCleanly() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        var servicePaused = false
+        val vm = StreamViewModel(
+            pauseCaptureVideo = {
+                servicePaused = true
+                true
+            },
+            resumeCaptureVideo = {
+                servicePaused = false
+                true
+            },
+        )
+        try {
+            vm.onConnectionSuccess()
+            vm.onRecordingStarted()
+            runCurrent()
+
+            vm.pauseVideo()
+            assertTrue(servicePaused)
+            assertTrue(vm.isVideoPaused.value)
+            assertEquals(StreamState.PAUSED, vm.streamState.value)
+
+            vm.stopStreaming()
+            assertEquals(StreamState.STOPPED, vm.streamState.value)
+            assertEquals(RecordingState.RECORDING, vm.recordingState.value)
+            assertTrue(servicePaused)
+            assertTrue(vm.isVideoPaused.value)
+            assertEquals("Video hidden — recording", vm.statusMessage.value)
+
+            vm.resumeVideo()
+            assertFalse(servicePaused)
+            assertFalse(vm.isVideoPaused.value)
+            assertEquals("Recording", vm.statusMessage.value)
+
+            vm.pauseVideo()
+            assertTrue(vm.isVideoPaused.value)
+            vm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+            assertFalse(vm.isVideoPaused.value)
+        } finally {
+            vm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun unmeasuredStorageNotice_surfacesWhenRecordingStarts() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val vm = StreamViewModel()
+        try {
+            vm.onRecordingStarted(LocalRecordingStorage.UNMEASURED_STORAGE_NOTICE)
+            runCurrent()
+            assertEquals(RecordingState.RECORDING, vm.recordingState.value)
+            assertEquals(LocalRecordingStorage.UNMEASURED_STORAGE_NOTICE, vm.statusMessage.value)
+        } finally {
+            vm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun continuesRecording_isTrueOnlyWhilePreparing() {
+        assertTrue(continuesRecording(RecordingState.PREPARING))
+        RecordingState.entries
+            .filterNot { it == RecordingState.PREPARING }
+            .forEach { state -> assertFalse(continuesRecording(state), state.name) }
+    }
+
+    @Test
+    fun storagePermission_isRequiredOnlyForDefaultMoviesOnApi28OrLower() {
+        assertTrue(requiresStoragePermissionForRecording(null, 28))
+        assertFalse(requiresStoragePermissionForRecording(null, 29))
+        assertFalse(requiresStoragePermissionForRecording("content://tree/ogh", 28))
     }
 }
 

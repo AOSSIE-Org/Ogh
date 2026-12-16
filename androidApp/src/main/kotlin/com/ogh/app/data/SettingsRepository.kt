@@ -60,6 +60,7 @@ internal object SettingsJsonCodec {
             put("lockOrientation", settings.videoSettings.lockOrientation)
             put("keepScreenAwake", settings.videoSettings.keepScreenAwake)
             put("pauseImageUri", settings.videoSettings.pauseImageUri)
+            put("recordingFolderUri", settings.videoSettings.recordingFolderUri)
         })
         put("audio", JSONObject().apply {
             put("enableMicrophone", settings.audioSettings.enableMicrophone)
@@ -103,6 +104,7 @@ internal object SettingsJsonCodec {
                     defaults.videoSettings.keepScreenAwake,
                 ) ?: defaults.videoSettings.keepScreenAwake,
                 pauseImageUri = video?.nullableString("pauseImageUri"),
+                recordingFolderUri = video?.nullableString("recordingFolderUri"),
             ),
             audioSettings = AudioSettings(
                 enableMicrophone = audio?.optBoolean(
