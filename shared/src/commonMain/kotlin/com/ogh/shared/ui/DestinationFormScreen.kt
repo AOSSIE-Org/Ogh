@@ -62,8 +62,8 @@ fun DestinationFormScreen(
     }
 
     val nameState = key(formKey) { rememberTextFieldState(existing?.name ?: defaultName) }
-    val urlState = key(formKey) { rememberTextFieldState(existing?.rtmpUrl.orEmpty()) }
-    // Keep the stream key non-saveable so Android's saved-state bundle never retains credentials.
+    // Keep URL and stream key non-saveable so Android's saved-state bundle never retains credentials.
+    val urlState = remember(formKey) { TextFieldState(existing?.rtmpUrl.orEmpty()) }
     val keyState = remember(formKey) { TextFieldState(existing?.streamKey.orEmpty()) }
     var colorHex by remember(formKey) {
         mutableStateOf(existing?.colorHex ?: Destination.DEFAULT_COLOR_HEX)
