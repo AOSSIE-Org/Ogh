@@ -62,6 +62,11 @@ class RtmpValidatorTest {
     }
 
     @Test
+    fun streamKeyWithSurroundingWhitespace_accepted() {
+        assertTrue(RtmpValidator.isValidStreamKey("  xxxx-xxxx-xxxx-xxxx  "))
+    }
+
+    @Test
     fun blankKey_rejected() {
         assertFalse(RtmpValidator.isValidStreamKey(""))
         assertFalse(RtmpValidator.isValidStreamKey("   "))
