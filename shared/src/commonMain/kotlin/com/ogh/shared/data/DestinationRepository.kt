@@ -22,8 +22,8 @@ class DestinationRepository {
 
     fun addDestination(destination: Destination) = update { it + destination }
 
-    fun addProviderDestination(provider: StreamingProvider) {
-        val destination = providerDestination(provider)
+    fun addProviderDestination(provider: StreamingProvider, enabled: Boolean = true) {
+        val destination = providerDestination(provider, enabled)
         update { current ->
             if (current.any { it.type == destination.type }) current else current + destination
         }
@@ -50,7 +50,16 @@ class DestinationRepository {
 
     /** Provider entries are reconstructed from connected accounts, never persisted here. */
     fun restoreManualDestinations(destinations: List<Destination>) {
-        _destinations.value = destinations.filter { it.type == DestinationType.RTMP_MANUAL }
+        restoreDestinations(destinations, emptyMap())
+    }
+
+    /** Restores only connected providers using their saved switch values, without writing back. */
+    fun restoreDestinations(
+        manual: List<Destination>,
+        providerStates: Map<StreamingProvider, Boolean>,
+    ) {
+        _destinations.value = manual.filter { it.type == DestinationType.RTMP_MANUAL } +
+            providerStates.map { (provider, enabled) -> providerDestination(provider, enabled) }
     }
 
     private fun update(transform: (List<Destination>) -> List<Destination>) {
@@ -58,11 +67,12 @@ class DestinationRepository {
         onChanged?.invoke(_destinations.value)
     }
 
-    private fun providerDestination(provider: StreamingProvider): Destination = Destination(
+    private fun providerDestination(provider: StreamingProvider, enabled: Boolean): Destination = Destination(
         id = "provider-${provider.name.lowercase()}",
         name = provider.displayName,
         rtmpUrl = "Managed by connected account",
         streamKey = "",
+        enabled = enabled,
         colorHex = provider.colorHex,
         type = destinationType(provider),
     )
