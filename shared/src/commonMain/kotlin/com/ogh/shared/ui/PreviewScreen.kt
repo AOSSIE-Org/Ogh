@@ -956,6 +956,8 @@ private fun GoLiveButton(
             text = if (isPreparing) "Preparing…" else "Go Live",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

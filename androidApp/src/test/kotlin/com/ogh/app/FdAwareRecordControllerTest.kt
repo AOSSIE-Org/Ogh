@@ -66,6 +66,41 @@ class FdAwareRecordControllerTest {
     }
 
     @Test
+    fun firstSampleCallback_ignoresCodecConfigAndFiresOncePerSession() {
+        val fake = FakeRecordController()
+        val controller = FdAwareRecordController(fake)
+        var firstSampleCount = 0
+        controller.setOnFirstSampleWritten { firstSampleCount += 1 }
+
+        val buf = ByteBuffer.allocate(8)
+        val configInfo = MediaCodec.BufferInfo().apply {
+            size = 8
+            flags = MediaCodec.BUFFER_FLAG_CODEC_CONFIG
+        }
+        val frameInfo = MediaCodec.BufferInfo().apply {
+            size = 8
+            flags = MediaCodec.BUFFER_FLAG_KEY_FRAME
+        }
+
+        controller.setVideoFormat(MediaFormat())
+        controller.setAudioFormat(MediaFormat())
+        controller.startRecord("/tmp/out.mp4", null, RecordController.RecordTracks.ALL)
+
+        controller.recordVideo(buf, configInfo)
+        assertEquals(0, firstSampleCount)
+
+        controller.recordVideo(buf, frameInfo)
+        controller.recordVideo(buf, frameInfo)
+        assertEquals(1, firstSampleCount)
+
+        controller.stopRecord()
+        controller.setOnFirstSampleWritten { firstSampleCount += 1 }
+        controller.startRecord("/tmp/out2.mp4", null, RecordController.RecordTracks.ALL)
+        controller.recordVideo(buf, frameInfo)
+        assertEquals(2, firstSampleCount)
+    }
+
+    @Test
     fun prematureRecordingStatusBeforeMuxerReadyOrMissingFormatsReportsError() {
         val fake = FakeRecordController()
         val controller = FdAwareRecordController(fake)

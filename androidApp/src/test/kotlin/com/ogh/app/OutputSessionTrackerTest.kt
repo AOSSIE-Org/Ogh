@@ -360,6 +360,53 @@ class OutputSessionTrackerTest {
         assertEquals(listOf("started", "success"), session.events)
     }
 
+    @Test
+    fun staleDisconnectAfterRestartedConnectionStarted_isIgnoredWhileGenuineDisconnectEndsSession() {
+        val outputs = tracker.startGeneration(1)
+        outputs[0].onConnectionStarted("rtmp://example/a")
+        outputs[0].onConnectionSuccess()
+
+        tracker.endCurrentAttempt()
+        assertTrue(tracker.restartEndedGeneration(1))
+
+        session.events.clear()
+        endedPipelines.clear()
+
+        // New attempt begins before the old attempt's disconnect callback drains.
+        outputs[0].onConnectionStarted("rtmp://example/b")
+        outputs[0].onDisconnect()
+        assertEquals(listOf("started"), session.events)
+        assertTrue(endedPipelines.isEmpty())
+
+        outputs[0].onConnectionSuccess()
+        assertEquals(listOf("started", "success"), session.events)
+
+        // Subsequent genuine disconnect of the new attempt ends it cleanly.
+        outputs[0].onDisconnect()
+        assertEquals(listOf("started", "success", "disconnect"), session.events)
+        assertEquals(1, endedPipelines.size)
+    }
+
+    @Test
+    fun genuineDisconnectAfterNewConnectionSuccess_stillEndsWhenOldDisconnectNeverArrived() {
+        val outputs = tracker.startGeneration(1)
+        outputs[0].onConnectionStarted("rtmp://example/a")
+        outputs[0].onConnectionSuccess()
+
+        tracker.endCurrentAttempt()
+        assertTrue(tracker.restartEndedGeneration(1))
+
+        session.events.clear()
+        endedPipelines.clear()
+
+        outputs[0].onConnectionStarted("rtmp://example/b")
+        outputs[0].onConnectionSuccess()
+        outputs[0].onDisconnect()
+
+        assertEquals(listOf("started", "success", "disconnect"), session.events)
+        assertEquals(1, endedPipelines.size)
+    }
+
     private open class RecordingSession : ConnectChecker {
         val events = CopyOnWriteArrayList<String>()
         override fun onConnectionStarted(url: String) { events += "started" }

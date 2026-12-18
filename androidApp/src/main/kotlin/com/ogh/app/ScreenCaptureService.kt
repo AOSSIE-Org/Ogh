@@ -82,6 +82,22 @@ class ScreenCaptureService : Service() {
         var instance: ScreenCaptureService? = null
             private set
 
+        /**
+         * Application-lifetime IO scope for recording finalization and publication retries
+         * that must finish even if the service is stopped or destroyed.
+         */
+        private val publicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        @Volatile
+        private var sharedPendingPublications: PendingPublicationQueue? = null
+
+        private fun pendingPublications(context: Context): PendingPublicationQueue =
+            sharedPendingPublications ?: synchronized(this) {
+                sharedPendingPublications ?: PendingPublicationQueue(
+                    SharedPrefsPendingPublicationStore(context.applicationContext),
+                ).also { sharedPendingPublications = it }
+            }
+
         fun startIntent(
             context: Context,
             usesMediaProjection: Boolean,
@@ -94,12 +110,20 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    data class CompletedRecordingOutcome(
+        val saved: Boolean,
+        val isError: Boolean,
+        val message: String?,
+        val partialSaved: Boolean = false,
+    )
+
     data class SessionSnapshot(
         val isStreaming: Boolean,
         val recordingState: RecordingState,
         val recordingStartedAtMs: Long,
         val recordingNotice: String?,
         val isVideoPaused: Boolean,
+        val lastRecordingOutcome: CompletedRecordingOutcome? = null,
     )
 
     private lateinit var multiStream: MultiStream
@@ -122,8 +146,14 @@ class ScreenCaptureService : Service() {
     private var recordingStartedAtMs: Long = 0L
     @Volatile
     private var recordingNotice: String? = null
-    private val pendingPublications = PendingPublicationQueue()
+    @Volatile
+    private var lastRecordingOutcome: CompletedRecordingOutcome? = null
+    private lateinit var pendingPublications: PendingPublicationQueue
     private var activeFinalizationCount = 0
+    @Volatile
+    private var foregroundStartPending = false
+    @Volatile
+    private var cancelPendingForegroundStart = false
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val storageCheckRunnable = object : Runnable {
         override fun run() {
@@ -190,6 +220,7 @@ class ScreenCaptureService : Service() {
 
         notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         createNotificationChannel()
+        pendingPublications = pendingPublications(applicationContext)
 
         initializeStream(destinationCount)
         physicalOrientationTracker = PhysicalOrientationTracker(
@@ -203,14 +234,30 @@ class ScreenCaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.i(TAG, "Service started")
+        foregroundStartPending = false
         startForegroundNotification(
             usesMediaProjection = intent?.getBooleanExtra(EXTRA_USES_MEDIA_PROJECTION, false) == true,
             usesCamera = intent?.getBooleanExtra(EXTRA_USES_CAMERA, false) == true,
             usesMicrophone = intent?.getBooleanExtra(EXTRA_USES_MICROPHONE, false) == true,
         )
+        if (cancelPendingForegroundStart) {
+            cancelPendingForegroundStart = false
+            if (!isSessionActive() && !sessionPrepared && activeFinalizationCount == 0) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
         // A MediaProjection grant cannot be recreated after process death.
         return START_NOT_STICKY
     }
+
+    fun expectForegroundStart() {
+        foregroundStartPending = true
+        cancelPendingForegroundStart = false
+    }
+
+    fun hasPendingPublicationForFolder(folderUri: String): Boolean =
+        ::pendingPublications.isInitialized && pendingPublications.hasPendingForFolder(folderUri)
 
     override fun onBind(intent: Intent?): IBinder {
         retryPendingPublicationsAsync()
@@ -230,15 +277,41 @@ class ScreenCaptureService : Service() {
         releasePipeline()
     }
 
+    @Synchronized
     private fun releasePipeline() {
         projectionCallbackHandler.removeCallbacks(storageCheckRunnable)
         val recCb = recordingCallback
-        val wasRecording = isRecording() || activeRecordingHandle != null
-        val finalizeResult = stopRecordAndFinalizeSync()
-        val retriedResult = retryPendingPublicationsSync(
-            forHandle = (finalizeResult as? FinalizeResult.PublicationFailed)?.handle,
-        )
-        val terminalResult = retriedResult ?: finalizeResult
+        val detachedHandle = stopMuxerAndDetachHandle()
+        val hasPendingRetries = ::pendingPublications.isInitialized && pendingPublications.snapshotPending().isNotEmpty()
+        if (detachedHandle != null || hasPendingRetries) {
+            val appCtx = applicationContext
+            val queue = if (::pendingPublications.isInitialized) pendingPublications else null
+            publicationScope.launch {
+                val finalizeResult = detachedHandle?.let { handle ->
+                    runCatching {
+                        LocalRecordingStorage.finalizeRecordingHandle(appCtx, handle)
+                    }.getOrElse { error ->
+                        FinalizeResult.FinalizationFailed(error.message ?: "Local recording failed")
+                    }.also { queue?.recordIfFailed(it) }
+                }
+                val retriedResult = retryPendingPublicationsInWorker(
+                    appContext = appCtx,
+                    queue = queue,
+                    forHandle = (finalizeResult as? FinalizeResult.PublicationFailed)?.handle,
+                )
+                val terminalResult = retriedResult ?: finalizeResult
+                if (detachedHandle != null && terminalResult != null) {
+                    projectionCallbackHandler.post {
+                        deliverTerminalRecordingCallback(
+                            callback = recCb,
+                            result = terminalResult,
+                            reason = null,
+                            isError = false,
+                        )
+                    }
+                }
+            }
+        }
         serviceScope.cancel()
         stopStream()
         if (::multiStream.isInitialized && multiStream.isOnPreview) {
@@ -254,14 +327,6 @@ class ScreenCaptureService : Service() {
         recordingCallback = null
         statusRouter.clear()
         outputs.retire()
-        if (wasRecording) {
-            deliverTerminalRecordingCallback(
-                callback = recCb,
-                result = terminalResult,
-                reason = null,
-                isError = false,
-            )
-        }
     }
 
     // --- Public API for ViewModel/Activity ---
@@ -275,9 +340,11 @@ class ScreenCaptureService : Service() {
         // unless local recording is still keeping the MultiStream pipeline alive.
         if (outputs.canReuseCurrent(count)) return true
         if (hasActiveRecordingWork()) {
-            if (!outputs.restartEndedGeneration(count)) return false
+            val currentPipeline = outputs.currentPipeline()
+            if (currentPipeline == null || currentPipeline.outputCount != count) return false
             stopStream()
-            return true
+            outputs.endCurrentAttempt()
+            return outputs.restartEndedGeneration(count)
         }
 
         clearPreview()
@@ -519,7 +586,21 @@ class ScreenCaptureService : Service() {
         val handle = stopMuxerAndDetachHandle()
 
         if (handle == null) {
-            finishSession()
+            if (activeFinalizationCount > 0) {
+                stopStream()
+                if (::multiStream.isInitialized && multiStream.isOnPreview) {
+                    runCatching { multiStream.stopPreview() }
+                }
+                previewSurface = null
+                preparedPreview = null
+                sessionPrepared = false
+                videoPaused = false
+                connectionCallback = null
+                statusRouter.clear()
+                outputs.endCurrentAttempt()
+            } else {
+                finishSession()
+            }
         } else {
             stopStream()
             if (::multiStream.isInitialized && multiStream.isOnPreview) {
@@ -752,12 +833,15 @@ class ScreenCaptureService : Service() {
         audioSettings: AudioSettings,
         enabledDestinationCount: Int,
     ): String? {
+        cancelPendingForegroundStart = false
         if (hasActiveRecordingWork()) return "Recording is already active"
+        lastRecordingOutcome = null
         retryPendingPublicationsAsync()
         val handle = LocalRecordingStorage.openRecordingHandle(
             applicationContext,
             videoSettings.recordingFolderUri,
         ).getOrElse { error ->
+            if (!isStreaming()) finishSession()
             return error.message ?: "Could not open recording destination"
         }
 
@@ -770,9 +854,7 @@ class ScreenCaptureService : Service() {
                 false
             }
             if (!prepared) {
-                serviceScope.launch {
-                    LocalRecordingStorage.finalizeRecordingHandle(applicationContext, handle)
-                }
+                cleanupDetachedHandleInBackground(handle)
                 finishSession()
                 return "Failed to prepare capture source"
             }
@@ -784,10 +866,12 @@ class ScreenCaptureService : Service() {
         recordingStartedAtMs = 0L
         recordingNotice = null
         recordController.setPendingFileDescriptor(handle.fileDescriptor)
+        recordController.setOnFirstSampleWritten {
+            markHandleMuxedIfCurrent(handle)
+        }
         val listener = object : RecordController.Listener {
             override fun onStatusChange(status: RecordController.Status) {
                 if (status == RecordController.Status.RECORDING) {
-                    markHandleMuxedIfCurrent(handle)
                     projectionCallbackHandler.post {
                         handleRecorderStarted(handle)
                     }
@@ -810,6 +894,7 @@ class ScreenCaptureService : Service() {
         }.getOrElse { error ->
             Log.e(TAG, "Failed to start local recording", error)
             recordController.setPendingFileDescriptor(null)
+            recordController.setOnFirstSampleWritten(null)
             synchronized(recordingHandleLock) {
                 if (activeRecordingHandle === handle) {
                     activeRecordingHandle = null
@@ -817,9 +902,7 @@ class ScreenCaptureService : Service() {
             }
             recordingStartedAtMs = 0L
             recordingNotice = null
-            serviceScope.launch {
-                LocalRecordingStorage.finalizeRecordingHandle(applicationContext, handle)
-            }
+            cleanupDetachedHandleInBackground(handle)
             if (!isStreaming()) finishSession()
             error.message ?: "Failed to start local recording"
         }
@@ -834,12 +917,22 @@ class ScreenCaptureService : Service() {
         val recCb = recordingCallback
         val handle = stopMuxerAndDetachHandle()
         if (handle == null) {
+            lastRecordingOutcome = CompletedRecordingOutcome(
+                saved = false,
+                isError = isError,
+                message = reason,
+                partialSaved = false,
+            )
             if (shouldFinishSessionLocked()) {
                 finishSession()
             } else {
                 updateNotification(activeNotificationText())
             }
-            recCb?.onRecordingStopped(false, reason)
+            if (isError) {
+                recCb?.onRecordingError(reason ?: "Local recording failed", false)
+            } else {
+                recCb?.onRecordingStopped(false, reason)
+            }
             return
         }
 
@@ -855,6 +948,8 @@ class ScreenCaptureService : Service() {
     }
 
     private fun stopMuxerAndDetachHandle(): LocalRecordingHandle? {
+        recordController.setPendingFileDescriptor(null)
+        recordController.setOnFirstSampleWritten(null)
         if (::multiStream.isInitialized && multiStream.isRecording) {
             runCatching { multiStream.stopRecord() }
                 .onFailure { Log.e(TAG, "Failed to stop recorder cleanly", it) }
@@ -863,6 +958,18 @@ class ScreenCaptureService : Service() {
         recordingNotice = null
         return synchronized(recordingHandleLock) {
             activeRecordingHandle.also { activeRecordingHandle = null }
+        }
+    }
+
+    private fun cleanupDetachedHandleInBackground(handle: LocalRecordingHandle) {
+        val appCtx = applicationContext
+        val queue = if (::pendingPublications.isInitialized) pendingPublications else null
+        publicationScope.launch {
+            runCatching {
+                LocalRecordingStorage.finalizeRecordingHandle(appCtx, handle)
+            }.onSuccess { result ->
+                queue?.recordIfFailed(result)
+            }
         }
     }
 
@@ -886,9 +993,16 @@ class ScreenCaptureService : Service() {
         isError: Boolean,
     ) {
         activeFinalizationCount += 1
-        serviceScope.launch {
-            val result = LocalRecordingStorage.finalizeRecordingHandle(applicationContext, handle)
-            pendingPublications.recordIfFailed(result)
+        val appCtx = applicationContext
+        val queue = if (::pendingPublications.isInitialized) pendingPublications else null
+        publicationScope.launch {
+            val result = try {
+                LocalRecordingStorage.finalizeRecordingHandle(appCtx, handle)
+            } catch (error: Throwable) {
+                Log.e(TAG, "Unexpected error finalizing local recording", error)
+                FinalizeResult.FinalizationFailed(error.message ?: "Local recording failed")
+            }
+            queue?.recordIfFailed(result)
             projectionCallbackHandler.post {
                 onHandleFinalizedOnMain(
                     result = result,
@@ -908,6 +1022,21 @@ class ScreenCaptureService : Service() {
         isError: Boolean,
     ) {
         activeFinalizationCount = (activeFinalizationCount - 1).coerceAtLeast(0)
+        val outcome = LocalRecordingStorage.resolveTerminalOutcome(result, reason, isError)
+        lastRecordingOutcome = when (outcome) {
+            is TerminalRecordingOutcome.Stopped -> CompletedRecordingOutcome(
+                saved = outcome.saved,
+                isError = false,
+                message = outcome.message,
+                partialSaved = false,
+            )
+            is TerminalRecordingOutcome.Error -> CompletedRecordingOutcome(
+                saved = false,
+                isError = true,
+                message = outcome.message,
+                partialSaved = outcome.partialSaved,
+            )
+        }
         val targetCallback = recordingCallback ?: callback
         if (shouldFinishSessionLocked()) {
             finishSession()
@@ -923,34 +1052,32 @@ class ScreenCaptureService : Service() {
     }
 
     private fun retryPendingPublicationsAsync() {
-        val toRetry = pendingPublications.acquireRetryBatch()
-        if (toRetry.isEmpty()) return
-        serviceScope.launch {
-            toRetry.forEach { pending ->
-                var saved = false
-                try {
-                    val result = LocalRecordingStorage.publishRecordingHandle(applicationContext, pending)
-                    saved = result is FinalizeResult.Saved
-                } finally {
-                    pendingPublications.finishRetry(pending, saved = saved)
-                }
-            }
+        if (!::pendingPublications.isInitialized) return
+        val appCtx = applicationContext
+        val queue = pendingPublications
+        publicationScope.launch {
+            retryPendingPublicationsInWorker(appContext = appCtx, queue = queue, forHandle = null)
         }
     }
 
-    private fun retryPendingPublicationsSync(forHandle: LocalRecordingHandle?): FinalizeResult? {
-        val toRetry = pendingPublications.acquireRetryBatch()
+    private fun retryPendingPublicationsInWorker(
+        appContext: Context,
+        queue: PendingPublicationQueue?,
+        forHandle: LocalRecordingHandle?,
+    ): FinalizeResult? {
+        queue ?: return null
+        val toRetry = queue.acquireRetryBatch()
         var targetOutcome: FinalizeResult? = null
         toRetry.forEach { pending ->
             var saved = false
             try {
-                val result = LocalRecordingStorage.publishRecordingHandle(applicationContext, pending)
+                val result = LocalRecordingStorage.publishRecordingHandle(appContext, pending)
                 saved = result is FinalizeResult.Saved
                 if (forHandle != null && pending === forHandle) {
                     targetOutcome = result
                 }
             } finally {
-                pendingPublications.finishRetry(pending, saved = saved)
+                queue.finishRetry(pending, saved = saved)
             }
         }
         return targetOutcome
@@ -992,7 +1119,22 @@ class ScreenCaptureService : Service() {
     private fun checkActiveRecordingStorage() {
         val handle = synchronized(recordingHandleLock) { activeRecordingHandle } ?: return
         if (!isRecording()) return
-        val storageCheck = LocalRecordingStorage.checkActiveRecordingStorage(applicationContext, handle)
+        val appCtx = applicationContext
+        serviceScope.launch {
+            val storageCheck = LocalRecordingStorage.checkActiveRecordingStorage(appCtx, handle)
+            projectionCallbackHandler.post {
+                onStorageCheckCompleted(handle, storageCheck)
+            }
+        }
+    }
+
+    @Synchronized
+    private fun onStorageCheckCompleted(
+        handle: LocalRecordingHandle,
+        storageCheck: StorageCheck,
+    ) {
+        val isCurrent = synchronized(recordingHandleLock) { activeRecordingHandle === handle }
+        if (!isCurrent || !isRecording()) return
         if (!RecordingPolicy.hasSufficientSpaceWhileRecording(storageCheck)) {
             stopLocalRecording(
                 reason = LocalRecordingStorage.LOW_STORAGE_REASON,
@@ -1006,13 +1148,6 @@ class ScreenCaptureService : Service() {
     private fun scheduleStorageCheck() {
         projectionCallbackHandler.removeCallbacks(storageCheckRunnable)
         projectionCallbackHandler.postDelayed(storageCheckRunnable, STORAGE_CHECK_INTERVAL_MS)
-    }
-
-    private fun stopRecordAndFinalizeSync(): FinalizeResult {
-        val handle = stopMuxerAndDetachHandle() ?: return FinalizeResult.Discarded
-        val result = LocalRecordingStorage.finalizeRecordingHandle(applicationContext, handle)
-        pendingPublications.recordIfFailed(result)
-        return result
     }
 
     private fun deliverTerminalRecordingCallback(
@@ -1194,7 +1329,13 @@ class ScreenCaptureService : Service() {
     @Synchronized
     fun finishSession() {
         projectionCallbackHandler.removeCallbacks(storageCheckRunnable)
-        stopRecordAndFinalizeSync()
+        if (foregroundStartPending) {
+            cancelPendingForegroundStart = true
+        }
+        val detachedHandle = stopMuxerAndDetachHandle()
+        if (detachedHandle != null) {
+            cleanupDetachedHandleInBackground(detachedHandle)
+        }
         stopStream()
         if (multiStream.isOnPreview) runCatching { multiStream.stopPreview() }
         multiStream.release()
@@ -1260,6 +1401,7 @@ class ScreenCaptureService : Service() {
             recordingStartedAtMs = recordingStartedAtMs,
             recordingNotice = recordingNotice,
             isVideoPaused = videoPaused,
+            lastRecordingOutcome = lastRecordingOutcome,
         )
     }
 

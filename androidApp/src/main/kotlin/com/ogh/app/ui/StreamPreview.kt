@@ -72,7 +72,7 @@ fun StreamPreview(
         )
         !videoSettings.source.usesCamera && !isLiveSourceActive -> PreviewMessage(
             title = "Screen selected",
-            message = "Android will ask what to share when you tap Go Live.",
+            message = "Android will ask what to share when you start streaming or recording.",
             modifier = modifier,
         )
         videoSettings.source.usesCamera && !hasCameraPermission -> PreviewMessage(

@@ -2,6 +2,8 @@ package org.aossie.ogh
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -11,12 +13,16 @@ import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.system.Os
+import android.system.OsConstants
 import androidx.annotation.RequiresApi
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import com.ogh.shared.domain.RecordingPolicy
 import com.ogh.shared.domain.StorageCheck
 import com.pedro.library.base.recording.RecordController
 import com.pedro.library.util.AndroidMuxerRecordController
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
@@ -49,8 +55,21 @@ internal class FdAwareRecordController(
     @Volatile
     private var hasAudioFormat = false
 
+    @Volatile
+    private var activeTracks: RecordController.RecordTracks = RecordController.RecordTracks.ALL
+
+    @Volatile
+    private var onFirstSampleWritten: (() -> Unit)? = null
+
+    @Volatile
+    private var sampleNotificationSent = false
+
     fun setPendingFileDescriptor(fd: FileDescriptor?) {
         pendingFd = fd
+    }
+
+    fun setOnFirstSampleWritten(callback: (() -> Unit)?) {
+        onFirstSampleWritten = callback
     }
 
     override fun setVideoFormat(videoFormat: android.media.MediaFormat) {
@@ -72,11 +91,26 @@ internal class FdAwareRecordController(
     override fun recordVideo(videoBuffer: ByteBuffer, videoInfo: android.media.MediaCodec.BufferInfo) {
         if (!muxerReady) return
         delegate.recordVideo(videoBuffer, videoInfo)
+        if (!sampleNotificationSent &&
+            videoInfo.size > 0 &&
+            (videoInfo.flags and android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+        ) {
+            sampleNotificationSent = true
+            onFirstSampleWritten?.invoke()
+        }
     }
 
     override fun recordAudio(audioBuffer: ByteBuffer, audioInfo: android.media.MediaCodec.BufferInfo) {
         if (!muxerReady) return
         delegate.recordAudio(audioBuffer, audioInfo)
+        if (!sampleNotificationSent &&
+            activeTracks == RecordController.RecordTracks.AUDIO &&
+            audioInfo.size > 0 &&
+            (audioInfo.flags and android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+        ) {
+            sampleNotificationSent = true
+            onFirstSampleWritten?.invoke()
+        }
     }
 
     override fun startRecord(
@@ -87,6 +121,8 @@ internal class FdAwareRecordController(
         val fd = pendingFd
         pendingFd = null
         muxerReady = false
+        activeTracks = tracks
+        sampleNotificationSent = false
 
         val guardedListener = listener?.let { GuardedListener(it, tracks) }
         try {
@@ -108,6 +144,8 @@ internal class FdAwareRecordController(
 
     override fun stopRecord() {
         muxerReady = false
+        sampleNotificationSent = false
+        onFirstSampleWritten = null
         delegate.stopRecord()
     }
 
@@ -201,6 +239,7 @@ internal class LocalRecordingHandle(
 internal sealed interface FinalizeResult {
     data object Saved : FinalizeResult
     data object Discarded : FinalizeResult
+    data class FinalizationFailed(val reason: String) : FinalizeResult
     data class PublicationFailed(val handle: LocalRecordingHandle, val reason: String) : FinalizeResult
 }
 
@@ -209,18 +248,112 @@ internal sealed interface TerminalRecordingOutcome {
     data class Error(val message: String, val partialSaved: Boolean) : TerminalRecordingOutcome
 }
 
-internal class PendingPublicationQueue {
+internal interface PendingPublicationStore {
+    fun load(): List<LocalRecordingHandle>
+    fun save(handles: List<LocalRecordingHandle>)
+}
+
+internal object PendingPublicationJsonCodec {
+    fun encode(handles: List<LocalRecordingHandle>): String {
+        val array = JSONArray()
+        handles.forEach { handle ->
+            array.put(
+                JSONObject().apply {
+                    put("mediaStoreUri", handle.mediaStoreUri)
+                    put("safUri", handle.safUri)
+                    put("stagingPath", handle.stagingFile?.absolutePath)
+                    put("filePath", handle.filePath)
+                    put("displayName", handle.displayName)
+                    put("folderUri", handle.folderUri)
+                    put("hasMuxedFrames", handle.hasMuxedFrames)
+                },
+            )
+        }
+        return array.toString()
+    }
+
+    fun decode(
+        raw: String,
+        fileExists: (File) -> Boolean = File::exists,
+    ): List<LocalRecordingHandle> = runCatching {
+        val array = JSONArray(raw)
+        buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val stagingFile = obj.nullableString("stagingPath")?.let(::File)
+                val mediaStoreUri = obj.nullableString("mediaStoreUri")
+                val safUri = obj.nullableString("safUri")
+                if (stagingFile != null && !fileExists(stagingFile)) continue
+                if (mediaStoreUri == null && (safUri == null || stagingFile == null)) continue
+                add(
+                    LocalRecordingHandle(
+                        descriptor = null,
+                        mediaStoreUri = mediaStoreUri,
+                        safUri = safUri,
+                        legacyFile = null,
+                        stagingFile = stagingFile,
+                        filePath = obj.nullableString("filePath")
+                            ?: stagingFile?.absolutePath
+                            ?: mediaStoreUri.orEmpty(),
+                        displayName = obj.nullableString("displayName") ?: "recording.mp4",
+                        folderUri = obj.nullableString("folderUri"),
+                        hasMuxedFrames = obj.optBoolean("hasMuxedFrames", true),
+                    ),
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    private fun JSONObject.nullableString(key: String): String? =
+        if (has(key) && !isNull(key)) getString(key).takeIf(String::isNotBlank) else null
+}
+
+internal class SharedPrefsPendingPublicationStore(context: Context) : PendingPublicationStore {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override fun load(): List<LocalRecordingHandle> {
+        val raw = prefs.getString(KEY_PENDING, null) ?: return emptyList()
+        return PendingPublicationJsonCodec.decode(raw)
+    }
+
+    override fun save(handles: List<LocalRecordingHandle>) {
+        prefs.edit {
+            if (handles.isEmpty()) {
+                remove(KEY_PENDING)
+            } else {
+                putString(KEY_PENDING, PendingPublicationJsonCodec.encode(handles))
+            }
+        }
+    }
+
+    private companion object {
+        const val PREFS_NAME = "ogh_pending_publications"
+        const val KEY_PENDING = "pending_handles_v1"
+    }
+}
+
+internal class PendingPublicationQueue(
+    private val store: PendingPublicationStore? = null,
+) {
     private val lock = Any()
     private val pending = mutableListOf<LocalRecordingHandle>()
     private val retrying = mutableSetOf<LocalRecordingHandle>()
 
+    init {
+        store?.load()?.let { loaded ->
+            pending.addAll(loaded)
+        }
+    }
+
     fun recordIfFailed(result: FinalizeResult) {
         if (result !is FinalizeResult.PublicationFailed) return
-        synchronized(lock) {
-            if (pending.none { it === result.handle }) {
+        val snapshot = synchronized(lock) {
+            if (pending.none { it === result.handle || sameTarget(it, result.handle) }) {
                 pending.add(result.handle)
             }
+            pending.toList()
         }
+        store?.save(snapshot)
     }
 
     fun acquireRetryBatch(): List<LocalRecordingHandle> = synchronized(lock) {
@@ -228,20 +361,36 @@ internal class PendingPublicationQueue {
     }
 
     fun finishRetry(handle: LocalRecordingHandle, saved: Boolean) {
-        synchronized(lock) {
+        val snapshot = synchronized(lock) {
             retrying.remove(handle)
             if (saved) {
-                pending.removeAll { it === handle }
+                pending.removeAll { it === handle || sameTarget(it, handle) }
+                pending.toList()
+            } else {
+                null
             }
+        }
+        if (snapshot != null) {
+            store?.save(snapshot)
         }
     }
 
+    fun hasPendingForFolder(folderUri: String): Boolean = synchronized(lock) {
+        pending.any { it.folderUri == folderUri }
+    }
+
     fun snapshotPending(): List<LocalRecordingHandle> = synchronized(lock) { pending.toList() }
+
+    private fun sameTarget(a: LocalRecordingHandle, b: LocalRecordingHandle): Boolean =
+        (a.mediaStoreUri != null && a.mediaStoreUri == b.mediaStoreUri) ||
+            (a.safUri != null && a.safUri == b.safUri)
 }
 
 internal interface RecordingStorageBridge {
     fun probeSafDirectoryBytes(folderUri: String): Long?
     fun probeFileDescriptorBytes(fd: FileDescriptor): Long?
+    fun isDescriptorSeekable(descriptor: RecordingDescriptor): Boolean = true
+    fun validatePlayableMp4(handle: LocalRecordingHandle): Boolean = true
     fun availableBytesForDirectory(dir: File): Long
     fun primaryMoviesAvailableBytes(): Long
     fun legacyMoviesOghDirectory(): File
@@ -303,8 +452,58 @@ private class AndroidRecordingStorageBridge(context: Context) : RecordingStorage
         return File(moviesDir, LocalRecordingStorage.OGH_DIRECTORY)
     }
 
+    override fun isDescriptorSeekable(descriptor: RecordingDescriptor): Boolean {
+        val fd = descriptor.fileDescriptor ?: return false
+        return runCatching {
+            Os.lseek(fd, 0L, OsConstants.SEEK_CUR)
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun validatePlayableMp4(handle: LocalRecordingHandle): Boolean {
+        val extractor = MediaExtractor()
+        var pfd: ParcelFileDescriptor? = null
+        return try {
+            when {
+                handle.legacyFile != null -> extractor.setDataSource(handle.legacyFile.absolutePath)
+                handle.stagingFile != null -> extractor.setDataSource(handle.stagingFile.absolutePath)
+                handle.safUri != null -> {
+                    pfd = appContext.contentResolver.openFileDescriptor(handle.safUri.toUri(), "r")
+                        ?: return false
+                    extractor.setDataSource(pfd.fileDescriptor)
+                }
+                handle.mediaStoreUri != null -> {
+                    pfd = appContext.contentResolver.openFileDescriptor(handle.mediaStoreUri.toUri(), "r")
+                        ?: return false
+                    extractor.setDataSource(pfd.fileDescriptor)
+                }
+                else -> return false
+            }
+
+            var selectedTrack = -1
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)
+                if (mime?.startsWith("video/") == true) {
+                    selectedTrack = i
+                    break
+                }
+                if (selectedTrack < 0 && mime?.startsWith("audio/") == true) {
+                    selectedTrack = i
+                }
+            }
+            if (selectedTrack < 0) return false
+            extractor.selectTrack(selectedTrack)
+            extractor.sampleTime >= 0L
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { extractor.release() }
+            runCatching { pfd?.close() }
+        }
+    }
+
     override fun stagingDirectory(): File =
-        File(appContext.cacheDir, LocalRecordingStorage.STAGING_DIRECTORY)
+        File(appContext.filesDir, LocalRecordingStorage.STAGING_DIRECTORY)
 
     override fun createSafDocument(folderUri: String, fileName: String, mimeType: String): String {
         val resolver = appContext.contentResolver
@@ -361,7 +560,18 @@ private class AndroidRecordingStorageBridge(context: Context) : RecordingStorage
 
     override fun copyFileToSaf(source: File, destinationUri: String): Long {
         var totalBytes = 0L
-        appContext.contentResolver.openOutputStream(destinationUri.toUri(), "w")?.use { out ->
+        val uri = destinationUri.toUri()
+        val stream = runCatching { appContext.contentResolver.openOutputStream(uri, "wt") }
+            .getOrElse { error ->
+                if (error is IllegalArgumentException || error is UnsupportedOperationException) {
+                    appContext.contentResolver.openOutputStream(uri, "w")
+                } else {
+                    throw error
+                }
+            }
+            ?: error("Could not open selected folder output stream")
+
+        stream.use { out ->
             source.inputStream().use { input ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                 while (true) {
@@ -372,7 +582,7 @@ private class AndroidRecordingStorageBridge(context: Context) : RecordingStorage
                 }
             }
             out.flush()
-        } ?: error("Could not open selected folder output stream")
+        }
         return totalBytes
     }
 
@@ -430,6 +640,10 @@ internal object LocalRecordingStorage {
             } else {
                 TerminalRecordingOutcome.Stopped(saved = false, message = reason)
             }
+        }
+        is FinalizeResult.FinalizationFailed -> {
+            val failureMessage = if (reason != null) "$reason (${result.reason})" else result.reason
+            TerminalRecordingOutcome.Error(message = failureMessage, partialSaved = false)
         }
         is FinalizeResult.PublicationFailed -> {
             val failureMessage = if (reason != null) "$reason (${result.reason})" else result.reason
@@ -547,6 +761,11 @@ internal object LocalRecordingStorage {
             return FinalizeResult.Discarded
         }
 
+        if (!bridge.validatePlayableMp4(handle)) {
+            deleteHandleTarget(bridge, handle)
+            return FinalizeResult.FinalizationFailed("Could not finalize MP4 recording")
+        }
+
         return publishRecordingHandle(bridge, handle, sdkInt)
     }
 
@@ -586,7 +805,7 @@ internal object LocalRecordingStorage {
             }
             runCatching { if (handle.stagingFile.exists()) handle.stagingFile.delete() }
         } else if (handle.legacyFile != null) {
-            bridge.scanLegacyFile(handle.legacyFile, MP4_MIME_TYPE)
+            runCatching { bridge.scanLegacyFile(handle.legacyFile, MP4_MIME_TYPE) }
         }
         return FinalizeResult.Saved
     }
@@ -600,9 +819,15 @@ internal object LocalRecordingStorage {
         val createdUri = bridge.createSafDocument(folderUri, fileName, MP4_MIME_TYPE)
         val descriptor = runCatching {
             bridge.openSafDescriptor(createdUri)
-        }.getOrElse { error ->
+        }.getOrElse {
             bridge.deleteSafDocument(createdUri)
-            throw error
+            return openSafStagedHandle(bridge, folderUri, fileName, initialCheck)
+        }
+
+        if (!bridge.isDescriptorSeekable(descriptor)) {
+            runCatching { descriptor.close() }
+            bridge.deleteSafDocument(createdUri)
+            return openSafStagedHandle(bridge, folderUri, fileName, initialCheck)
         }
 
         var unmeasured = initialCheck is StorageCheck.Unmeasured

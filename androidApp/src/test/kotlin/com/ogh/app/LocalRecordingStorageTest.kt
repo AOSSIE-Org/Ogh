@@ -266,6 +266,164 @@ class LocalRecordingStorageTest {
         )
     }
 
+    @Test
+    fun unfinalizedCorruptMp4AfterSamplesWritten_isDeletedAndNotReportedSaved() {
+        val root = Files.createTempDirectory("ogh-corrupt-mp4").toFile()
+        try {
+            val bridge = FakeRecordingStorageBridge(root).apply {
+                primaryBytes = RecordingPolicy.MIN_START_FREE_BYTES + 1_000L
+                validMp4 = false
+            }
+
+            val handle = LocalRecordingStorage.openRecordingHandle(
+                bridge = bridge,
+                folderUri = null,
+                sdkInt = 34,
+                timestamp = "20261215_120000",
+            ).getOrThrow()
+            handle.hasMuxedFrames = true
+            (handle.descriptor as FakeDescriptor).size = 4096L
+
+            val result = LocalRecordingStorage.finalizeRecordingHandle(bridge, handle, sdkInt = 34)
+            assertTrue(result is FinalizeResult.FinalizationFailed)
+            assertTrue(handle.mediaStoreUri in bridge.deletedMediaStoreUris)
+
+            val outcome = LocalRecordingStorage.resolveTerminalOutcome(
+                result = result,
+                reason = LocalRecordingStorage.LOW_STORAGE_REASON,
+                isError = true,
+            )
+            assertEquals(
+                TerminalRecordingOutcome.Error(
+                    "Low storage (Could not finalize MP4 recording)",
+                    partialSaved = false,
+                ),
+                outcome,
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun nonSeekableSafDescriptor_fallsBackToStagingFileAndExports() {
+        val root = Files.createTempDirectory("ogh-nonseekable-saf").toFile()
+        try {
+            val bridge = FakeRecordingStorageBridge(root).apply {
+                safDirectoryBytes = RecordingPolicy.MIN_START_FREE_BYTES + 1_000L
+                stagingDirBytes = RecordingPolicy.MIN_START_FREE_BYTES + 1_000L
+                seekableDescriptor = false
+            }
+
+            val handle = LocalRecordingStorage.openRecordingHandle(
+                bridge = bridge,
+                folderUri = "content://tree/cloud",
+                sdkInt = 33,
+                timestamp = "20261215_120000",
+            ).getOrThrow()
+
+            assertNull(handle.fileDescriptor)
+            val stagingFile = assertNotNull(handle.stagingFile)
+            assertTrue(bridge.deletedSafUris.isNotEmpty())
+            stagingFile.writeBytes(byteArrayOf(7, 6, 5))
+            handle.hasMuxedFrames = true
+
+            val result = LocalRecordingStorage.finalizeRecordingHandle(bridge, handle, sdkInt = 33)
+            assertEquals(FinalizeResult.Saved, result)
+            assertFalse(stagingFile.exists())
+            assertEquals(listOf(7, 6, 5), bridge.exportedSafData[handle.safUri]?.map { it.toInt() })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pendingPublicationQueue_persistsAcrossInstancesAndTracksFolderGrantNeed() {
+        val store = InMemoryPendingPublicationStore()
+        val handle = LocalRecordingHandle(
+            descriptor = null,
+            mediaStoreUri = null,
+            safUri = "content://tree/custom/doc_1",
+            legacyFile = null,
+            stagingFile = File("/tmp/stage_1.mp4"),
+            filePath = "/tmp/stage_1.mp4",
+            displayName = "Ogh_1.mp4",
+            folderUri = "content://tree/custom",
+        )
+
+        val queue1 = PendingPublicationQueue(store)
+        queue1.recordIfFailed(FinalizeResult.PublicationFailed(handle, "export failed"))
+        assertTrue(queue1.hasPendingForFolder("content://tree/custom"))
+
+        val queue2 = PendingPublicationQueue(store)
+        assertTrue(queue2.hasPendingForFolder("content://tree/custom"))
+        val batch = queue2.acquireRetryBatch()
+        assertEquals(1, batch.size)
+        queue2.finishRetry(batch.single(), saved = true)
+        assertFalse(queue2.hasPendingForFolder("content://tree/custom"))
+        assertTrue(store.load().isEmpty())
+    }
+
+    @Test
+    fun pendingPublicationJsonCodec_roundTripsAndFiltersMissingFilesAndCorruptJson() {
+        val root = Files.createTempDirectory("ogh-pending-codec").toFile()
+        try {
+            val existingStage = File(root, "stage_exists.mp4").apply { writeBytes(byteArrayOf(1, 2)) }
+            val missingStage = File(root, "stage_missing.mp4")
+            val handles = listOf(
+                LocalRecordingHandle(
+                    descriptor = null,
+                    mediaStoreUri = "content://media/external/video/9",
+                    safUri = null,
+                    legacyFile = null,
+                    filePath = "content://media/external/video/9",
+                    displayName = "Ogh_ms.mp4",
+                    folderUri = null,
+                ),
+                LocalRecordingHandle(
+                    descriptor = null,
+                    mediaStoreUri = null,
+                    safUri = "content://tree/custom/doc_1",
+                    legacyFile = null,
+                    stagingFile = existingStage,
+                    filePath = existingStage.absolutePath,
+                    displayName = "Ogh_saf.mp4",
+                    folderUri = "content://tree/custom",
+                ),
+                LocalRecordingHandle(
+                    descriptor = null,
+                    mediaStoreUri = null,
+                    safUri = "content://tree/custom/doc_2",
+                    legacyFile = null,
+                    stagingFile = missingStage,
+                    filePath = missingStage.absolutePath,
+                    displayName = "Ogh_gone.mp4",
+                    folderUri = "content://tree/custom",
+                ),
+            )
+
+            val encoded = PendingPublicationJsonCodec.encode(handles)
+            val decoded = PendingPublicationJsonCodec.decode(encoded)
+            assertEquals(2, decoded.size)
+            assertEquals("content://media/external/video/9", decoded[0].mediaStoreUri)
+            assertNull(decoded[0].folderUri)
+            assertEquals(existingStage.absolutePath, decoded[1].stagingFile?.absolutePath)
+            assertEquals("content://tree/custom", decoded[1].folderUri)
+
+            assertTrue(PendingPublicationJsonCodec.decode("not json").isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private class InMemoryPendingPublicationStore : PendingPublicationStore {
+        private var stored: List<LocalRecordingHandle> = emptyList()
+        override fun load(): List<LocalRecordingHandle> = stored
+        override fun save(handles: List<LocalRecordingHandle>) {
+            stored = handles
+        }
+    }
+
     private class FakeDescriptor(var size: Long = 0L) : RecordingDescriptor {
         var closed = false
         override val fileDescriptor: FileDescriptor = FileDescriptor()
@@ -283,6 +441,8 @@ class LocalRecordingStorageTest {
         var mediaStoreUpdateRows: Int = 1
         var failMediaStoreUpdate: Boolean = false
         var failSafCopy: Boolean = false
+        var seekableDescriptor: Boolean = true
+        var validMp4: Boolean = true
 
         val deletedMediaStoreUris = mutableListOf<String>()
         val deletedSafUris = mutableListOf<String>()
@@ -291,6 +451,8 @@ class LocalRecordingStorageTest {
 
         override fun probeSafDirectoryBytes(folderUri: String): Long? = safDirectoryBytes
         override fun probeFileDescriptorBytes(fd: FileDescriptor): Long? = fdBytes
+        override fun isDescriptorSeekable(descriptor: RecordingDescriptor): Boolean = seekableDescriptor
+        override fun validatePlayableMp4(handle: LocalRecordingHandle): Boolean = validMp4
         override fun availableBytesForDirectory(dir: File): Long = stagingDirBytes
         override fun primaryMoviesAvailableBytes(): Long = primaryBytes
         override fun legacyMoviesOghDirectory(): File = File(root, "Movies/Ogh")

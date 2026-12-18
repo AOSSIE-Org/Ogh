@@ -339,7 +339,9 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "Could not keep access to that folder", Toast.LENGTH_LONG).show()
             return@registerForActivityResult
         }
-        if (previous != null && previous != uri) releaseRecordingFolderPermission(previous)
+        if (previous != null && previous != uri && !isRecordingFolderInPendingUse(previous)) {
+            releaseRecordingFolderPermission(previous)
+        }
         viewModel.updateVideoSettings(viewModel.videoSettings.value.copy(recordingFolderUri = uri.toString()))
     }
 
@@ -432,14 +434,16 @@ class MainActivity : ComponentActivity() {
         )
         savedInstanceState?.let(::restorePendingRequests)
 
-        val destinationStorage = SecureDestinationStorage(applicationContext)
-        viewModel.destinationRepository.restoreManualDestinations(destinationStorage.load())
-        viewModel.destinationRepository.onChanged = destinationStorage::save
-
         // Initialize OAuth
         tokenManager = TokenManager(applicationContext)
         oauthManager = OAuthManager(applicationContext, tokenManager)
-        tokenManager.accounts.value.keys.forEach(viewModel::addProviderDestination)
+
+        val destinationStorage = SecureDestinationStorage(applicationContext)
+        viewModel.restoreDestinationsIfNeeded(
+            manualDestinations = destinationStorage.load(),
+            connectedProviders = tokenManager.accounts.value.keys,
+        )
+        viewModel.destinationRepository.onChanged = destinationStorage::save
         currentScreen = if (viewModel.destinationRepository.destinations.value.isEmpty()) {
             Screen.SETTINGS
         } else {
@@ -1267,6 +1271,7 @@ class MainActivity : ComponentActivity() {
             usesCamera = video.source.usesCamera,
             usesMicrophone = audio.enableMicrophone,
         )
+        ScreenCaptureService.instance?.expectForegroundStart()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(serviceIntent)
         } else {
@@ -1292,8 +1297,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun clearRecordingFolder() {
-        viewModel.videoSettings.value.recordingFolderUri?.toUri()?.let(::releaseRecordingFolderPermission)
+        viewModel.videoSettings.value.recordingFolderUri?.toUri()?.let { previous ->
+            if (!isRecordingFolderInPendingUse(previous)) {
+                releaseRecordingFolderPermission(previous)
+            }
+        }
         viewModel.updateVideoSettings(viewModel.videoSettings.value.copy(recordingFolderUri = null))
+    }
+
+    private fun isRecordingFolderInPendingUse(uri: Uri): Boolean {
+        val raw = uri.toString()
+        if (ScreenCaptureService.instance?.hasPendingPublicationForFolder(raw) == true) return true
+        return SharedPrefsPendingPublicationStore(applicationContext).load().any { it.folderUri == raw }
     }
 
     private fun openExternalUrl(url: String) {

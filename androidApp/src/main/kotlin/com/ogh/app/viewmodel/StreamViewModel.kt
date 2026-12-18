@@ -56,6 +56,9 @@ class StreamViewModel(
     private val resumeCaptureVideo: () -> Boolean = {
         ScreenCaptureService.instance?.resumeVideo() == true
     },
+    private val queryCaptureVideoPaused: () -> Boolean? = {
+        ScreenCaptureService.instance?.currentSessionSnapshot()?.isVideoPaused
+    },
 ) : ViewModel(), ConnectChecker, LocalRecordingListener {
 
     // --- Destination Management ---
@@ -108,6 +111,7 @@ class StreamViewModel(
     private var settingsSnapshot = AppSettings()
     private val settingsSaveRequests = Channel<AppSettings>(Channel.CONFLATED)
     private var stopRequested = false
+    private var destinationsRestored = false
 
     init {
         if (settingsStore == null) {
@@ -190,6 +194,26 @@ class StreamViewModel(
     fun toggleDestination(id: String) {
         if (isConfigurationLocked()) return
         destinationRepository.toggleEnabled(id)
+    }
+
+    /**
+     * Restores persisted manual destinations and connected provider destinations on initial
+     * startup, while preserving the retained destination list across activity recreation
+     * during an active session or recording.
+     */
+    fun restoreDestinationsIfNeeded(
+        manualDestinations: List<Destination>,
+        connectedProviders: Set<StreamingProvider>,
+    ) {
+        if (!destinationsRestored) {
+            destinationRepository.restoreManualDestinations(manualDestinations)
+            connectedProviders.forEach(destinationRepository::addProviderDestination)
+            destinationsRestored = true
+            return
+        }
+        if (!isConfigurationLocked()) {
+            connectedProviders.forEach(destinationRepository::addProviderDestination)
+        }
     }
 
     /** Adds the one destination owned by a newly connected provider account. */
@@ -370,6 +394,7 @@ class StreamViewModel(
             service.abortPreparation()
             return
         }
+        _isVideoPaused.value = service.currentSessionSnapshot().isVideoPaused
 
         log(
             Subsystems.RTMP,
@@ -537,6 +562,7 @@ class StreamViewModel(
         }
         _recordingState.value = RecordingState.SAVING
         if (!_streamState.value.locksConfiguration) {
+            _isVideoPaused.value = false
             _statusMessage.value = "Saving recording…"
         }
         service.stopLocalRecording()
@@ -569,6 +595,13 @@ class StreamViewModel(
         if (!_streamState.value.locksConfiguration) {
             _isVideoPaused.value = false
             _statusMessage.value = message ?: if (saved) "Recording saved" else "Recording stopped"
+        } else {
+            val localOutcome = message ?: if (saved) "recording saved" else "recording discarded"
+            _statusMessage.value = when (_streamState.value) {
+                StreamState.PAUSED -> "Video hidden — $localOutcome"
+                StreamState.PREPARING -> "Preparing stream — $localOutcome"
+                else -> "Live — $localOutcome"
+            }
         }
     }
 
@@ -628,7 +661,15 @@ class StreamViewModel(
             }
             RecordingState.IDLE -> {
                 if (_recordingState.value in setOf(RecordingState.STARTING, RecordingState.RECORDING, RecordingState.SAVING)) {
-                    onRecordingStopped(saved = false, message = null)
+                    val outcome = snapshot.lastRecordingOutcome
+                    when {
+                        outcome == null -> onRecordingStopped(saved = false, message = null)
+                        outcome.isError -> onRecordingError(
+                            outcome.message ?: "Local recording failed",
+                            outcome.partialSaved,
+                        )
+                        else -> onRecordingStopped(saved = outcome.saved, message = outcome.message)
+                    }
                 }
             }
             else -> Unit
@@ -738,11 +779,13 @@ class StreamViewModel(
     }
 
     override fun onConnectionSuccess() {
-        if (_isVideoPaused.value || _streamState.value == StreamState.PAUSED) {
+        val paused = queryCaptureVideoPaused() ?: (_isVideoPaused.value || _streamState.value == StreamState.PAUSED)
+        if (paused) {
             _isVideoPaused.value = true
             _streamState.value = StreamState.PAUSED
             _statusMessage.value = "Video hidden — audio remains live"
         } else {
+            _isVideoPaused.value = false
             _streamState.value = StreamState.STREAMING
             _statusMessage.value = "Live"
         }
@@ -796,7 +839,9 @@ class StreamViewModel(
     }
 
     override fun onAuthSuccess() {
-        _statusMessage.value = "Authenticated"
+        if (_streamState.value == StreamState.PREPARING && !_recordingState.value.isActive) {
+            _statusMessage.value = "Authenticated"
+        }
         log(Subsystems.RTMP, LogLevel.INFO, "Authentication successful")
     }
 

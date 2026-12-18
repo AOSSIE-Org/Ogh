@@ -1,9 +1,11 @@
 package org.aossie.ogh
 
+import org.aossie.ogh.ScreenCaptureService
 import org.aossie.ogh.data.AppSettingsStore
 import org.aossie.ogh.viewmodel.StreamViewModel
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
+import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.LatencyMode
 import com.ogh.shared.domain.PrivacyStatus
 import com.ogh.shared.domain.RecordingState
@@ -702,6 +704,135 @@ class StreamViewModelTest {
         assertTrue(requiresStoragePermissionForRecording(null, 28))
         assertFalse(requiresStoragePermissionForRecording(null, 29))
         assertFalse(requiresStoragePermissionForRecording("content://tree/ogh", 28))
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun restoreDestinationsIfNeeded_preservesProviderDestinationsOnRecreationDuringRecording() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val vm = StreamViewModel()
+        try {
+            val manual = listOf(
+                Destination(
+                    id = "manual-1",
+                    name = "Custom",
+                    rtmpUrl = "rtmp://example.com/live",
+                    streamKey = "key",
+                ),
+            )
+            vm.restoreDestinationsIfNeeded(manual, setOf(StreamingProvider.YOUTUBE))
+            assertEquals(2, vm.destinationRepository.count())
+
+            vm.onRecordingStarted()
+            runCurrent()
+
+            // Simulate MainActivity recreation while recording locks configuration.
+            vm.restoreDestinationsIfNeeded(manual, setOf(StreamingProvider.YOUTUBE))
+            assertEquals(
+                listOf("Custom", "YouTube"),
+                vm.destinationRepository.destinations.value.map { it.name },
+            )
+        } finally {
+            vm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun connectionSuccess_reconcilesVideoPauseFlagWhenPausedRecordingStoppedDuringPreparing() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        var servicePaused = false
+        val vm = StreamViewModel(
+            pauseCaptureVideo = {
+                servicePaused = true
+                true
+            },
+            queryCaptureVideoPaused = { servicePaused },
+        )
+        try {
+            vm.addDestination("Primary", "rtmps://example.com/live", "key")
+            vm.onRecordingStarted()
+            runCurrent()
+            vm.pauseVideo()
+            assertTrue(vm.isVideoPaused.value)
+
+            assertTrue(vm.beginPreparing())
+            // Recording stops while Go Live is preparing fresh unpaused capture.
+            servicePaused = false
+            vm.onRecordingStopped(saved = true, message = null)
+            assertTrue(vm.isVideoPaused.value)
+
+            vm.onConnectionSuccess()
+            assertFalse(vm.isVideoPaused.value)
+            assertEquals(StreamState.STREAMING, vm.streamState.value)
+            assertEquals("Live", vm.statusMessage.value)
+        } finally {
+            vm.onRecordingStopped(saved = true, message = null)
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun recordingStopWhileStreaming_surfacesLocalSaveResultAndPreservesLiveState() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val vm = StreamViewModel()
+        try {
+            vm.onConnectionSuccess()
+            vm.onRecordingStarted()
+            runCurrent()
+
+            vm.onRecordingStopped(saved = true, message = null)
+            assertEquals(StreamState.STREAMING, vm.streamState.value)
+            assertEquals("Live — recording saved", vm.statusMessage.value)
+
+            vm.onRecordingStarted()
+            runCurrent()
+            vm.onRecordingStopped(saved = false, message = null)
+            assertEquals(StreamState.STREAMING, vm.streamState.value)
+            assertEquals("Live — recording discarded", vm.statusMessage.value)
+        } finally {
+            vm.stopStreaming()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun syncFromService_restoresCompletedOutcomeWhenFinalizationFinishedWhileUnbound() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val vm = StreamViewModel()
+        try {
+            vm.onRecordingStarted()
+            runCurrent()
+
+            vm.syncFromService(
+                ScreenCaptureService.SessionSnapshot(
+                    isStreaming = false,
+                    recordingState = RecordingState.IDLE,
+                    recordingStartedAtMs = 0L,
+                    recordingNotice = null,
+                    isVideoPaused = false,
+                    lastRecordingOutcome = ScreenCaptureService.CompletedRecordingOutcome(
+                        saved = true,
+                        isError = false,
+                        message = null,
+                    ),
+                ),
+            )
+            assertEquals(RecordingState.STOPPED, vm.recordingState.value)
+            assertEquals("Recording saved", vm.statusMessage.value)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }
 

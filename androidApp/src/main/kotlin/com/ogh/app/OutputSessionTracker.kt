@@ -50,6 +50,7 @@ internal class OutputSessionTracker(
         internal val started = BooleanArray(outputCount)
         internal val connected = BooleanArray(outputCount)
         internal val terminal = BooleanArray(outputCount)
+        internal val pendingPreviousDisconnect = BooleanArray(outputCount)
 
         /** Every output failed or disconnected; the pipeline's later callbacks are ignored. */
         internal var ended = false
@@ -90,13 +91,21 @@ internal class OutputSessionTracker(
         if (previous == null || group == null || !previous.ended || previous.outputCount != outputCount) {
             return@synchronized false
         }
-        current = Pipeline(outputCount, group, isRestartedAttempt = true)
+        val next = Pipeline(outputCount, group, isRestartedAttempt = true)
+        previous.pendingPreviousDisconnect.copyInto(next.pendingPreviousDisconnect)
+        current = next
         true
     }
 
     /** Marks any active RTMP attempt ended locally (for example on Stop Stream while recording). */
     fun endCurrentAttempt() = synchronized(lock) {
-        current?.ended = true
+        val pipeline = current ?: return@synchronized
+        pipeline.ended = true
+        for (i in 0 until pipeline.outputCount) {
+            if (pipeline.started[i] && !pipeline.terminal[i]) {
+                pipeline.pendingPreviousDisconnect[i] = true
+            }
+        }
     }
 
     /** Ignores every remaining callback, for example after the service is destroyed. */
@@ -158,6 +167,7 @@ internal class OutputSessionTracker(
 
         override fun onConnectionSuccess() = whileCurrent {
             started[index] = true
+            pendingPreviousDisconnect[index] = false
             onOutputStatus(this, index, DestinationConnectionStatus.LIVE)
             val wasAnyConnected = connected.any { it }
             connected[index] = true
@@ -180,6 +190,10 @@ internal class OutputSessionTracker(
         }
 
         override fun onDisconnect() = whileCurrent {
+            if (pendingPreviousDisconnect[index]) {
+                pendingPreviousDisconnect[index] = false
+                return@whileCurrent
+            }
             if (isRestartedAttempt && !started[index]) return@whileCurrent
             onOutputStatus(this, index, DestinationConnectionStatus.DISCONNECTED)
             endOutput("Destination ${index + 1} disconnected", isError = false) {
