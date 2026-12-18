@@ -125,6 +125,7 @@ class MainActivity : ComponentActivity() {
                 }
                 viewModel.syncFromService(snapshot)
             }
+            reconcileUnusedRecordingFolderGrants()
             previewServiceReady = service != null
         }
 
@@ -1309,6 +1310,22 @@ class MainActivity : ComponentActivity() {
         val raw = uri.toString()
         if (ScreenCaptureService.instance?.hasPendingPublicationForFolder(raw) == true) return true
         return SharedPrefsPendingPublicationStore(applicationContext).load().any { it.folderUri == raw }
+    }
+
+    private fun reconcileUnusedRecordingFolderGrants() {
+        if (!viewModel.settingsLoaded.value) return
+        val activeFolder = viewModel.videoSettings.value.recordingFolderUri?.toUri()
+        val activePauseImage = viewModel.videoSettings.value.pauseImageUri?.toUri()
+        contentResolver.persistedUriPermissions.forEach { permission ->
+            val uri = permission.uri
+            if (permission.isWritePermission &&
+                uri != activeFolder &&
+                uri != activePauseImage &&
+                !isRecordingFolderInPendingUse(uri)
+            ) {
+                releaseRecordingFolderPermission(uri)
+            }
+        }
     }
 
     private fun openExternalUrl(url: String) {

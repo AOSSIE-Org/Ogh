@@ -360,10 +360,10 @@ internal class PendingPublicationQueue(
         pending.filter { it !in retrying }.also { retrying.addAll(it) }
     }
 
-    fun finishRetry(handle: LocalRecordingHandle, saved: Boolean) {
+    fun finishRetry(handle: LocalRecordingHandle, remove: Boolean) {
         val snapshot = synchronized(lock) {
             retrying.remove(handle)
-            if (saved) {
+            if (remove) {
                 pending.removeAll { it === handle || sameTarget(it, handle) }
                 pending.toList()
             } else {
@@ -794,6 +794,10 @@ internal object LocalRecordingStorage {
                 )
             }
         } else if (handle.stagingFile != null && handle.safUri != null) {
+            if (!handle.stagingFile.exists()) {
+                bridge.deleteSafDocument(handle.safUri)
+                return FinalizeResult.FinalizationFailed("Staged recording file is no longer available")
+            }
             val expectedLength = handle.stagingFile.length()
             val copyResult = runCatching { bridge.copyFileToSaf(handle.stagingFile, handle.safUri) }
             val copiedBytes = copyResult.getOrNull() ?: 0L
@@ -936,6 +940,28 @@ internal object LocalRecordingStorage {
             }
         }
         error("Could not reserve a unique recording file")
+    }
+
+    fun cleanupOrphanedStagingFiles(
+        context: Context,
+        retainedHandles: List<LocalRecordingHandle>,
+    ) = cleanupOrphanedStagingFiles(
+        bridge = AndroidRecordingStorageBridge(context),
+        retainedHandles = retainedHandles,
+    )
+
+    fun cleanupOrphanedStagingFiles(
+        bridge: RecordingStorageBridge,
+        retainedHandles: List<LocalRecordingHandle>,
+    ) {
+        val stagingDir = bridge.stagingDirectory()
+        if (!stagingDir.exists()) return
+        val retainedPaths = retainedHandles.mapNotNull { it.stagingFile?.absolutePath }.toSet()
+        stagingDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.startsWith("Ogh_stage_") && file.absolutePath !in retainedPaths) {
+                runCatching { file.delete() }
+            }
+        }
     }
 
     private fun deleteHandleTarget(bridge: RecordingStorageBridge, handle: LocalRecordingHandle) {

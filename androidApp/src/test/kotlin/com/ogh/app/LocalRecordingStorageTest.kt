@@ -208,15 +208,15 @@ class LocalRecordingStorageTest {
         assertTrue(queue.acquireRetryBatch().isEmpty())
 
         // Retry of A still fails; recording B succeeds or fails independently without erasing A.
-        queue.finishRetry(handleA, saved = false)
+        queue.finishRetry(handleA, remove = false)
         queue.recordIfFailed(FinalizeResult.PublicationFailed(handleB, "fail B"))
         assertEquals(listOf(handleA, handleB), queue.snapshotPending())
 
         // Succeeding B removes only B and keeps A retryable.
         val secondBatch = queue.acquireRetryBatch()
         assertEquals(listOf(handleA, handleB), secondBatch)
-        queue.finishRetry(handleA, saved = false)
-        queue.finishRetry(handleB, saved = true)
+        queue.finishRetry(handleA, remove = false)
+        queue.finishRetry(handleB, remove = true)
         assertEquals(listOf(handleA), queue.snapshotPending())
     }
 
@@ -359,9 +359,61 @@ class LocalRecordingStorageTest {
         assertTrue(queue2.hasPendingForFolder("content://tree/custom"))
         val batch = queue2.acquireRetryBatch()
         assertEquals(1, batch.size)
-        queue2.finishRetry(batch.single(), saved = true)
+        queue2.finishRetry(batch.single(), remove = true)
         assertFalse(queue2.hasPendingForFolder("content://tree/custom"))
         assertTrue(store.load().isEmpty())
+    }
+
+    @Test
+    fun publishRecordingHandle_missingStagingFileReturnsFinalizationFailedAndCleansSafDoc() {
+        val root = Files.createTempDirectory("ogh-missing-stage").toFile()
+        try {
+            val bridge = FakeRecordingStorageBridge(root)
+            val missingFile = File(root, "cache/ogh_recordings/deleted.mp4")
+            val handle = LocalRecordingHandle(
+                descriptor = null,
+                mediaStoreUri = null,
+                safUri = "content://tree/custom/doc_orphan",
+                legacyFile = null,
+                stagingFile = missingFile,
+                filePath = missingFile.absolutePath,
+                displayName = "Ogh_missing.mp4",
+                folderUri = "content://tree/custom",
+            )
+
+            val result = LocalRecordingStorage.publishRecordingHandle(bridge, handle, sdkInt = 25)
+            assertTrue(result is FinalizeResult.FinalizationFailed)
+            assertTrue("content://tree/custom/doc_orphan" in bridge.deletedSafUris)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cleanupOrphanedStagingFiles_deletesOnlyUnreferencedStagingFiles() {
+        val root = Files.createTempDirectory("ogh-orphan-stage").toFile()
+        try {
+            val bridge = FakeRecordingStorageBridge(root)
+            val stagingDir = bridge.stagingDirectory().apply { mkdirs() }
+            val retained = File(stagingDir, "Ogh_stage_retained.mp4").apply { writeBytes(byteArrayOf(1)) }
+            val orphan = File(stagingDir, "Ogh_stage_orphan.mp4").apply { writeBytes(byteArrayOf(2)) }
+            val handle = LocalRecordingHandle(
+                descriptor = null,
+                mediaStoreUri = null,
+                safUri = "content://tree/custom/doc_1",
+                legacyFile = null,
+                stagingFile = retained,
+                filePath = retained.absolutePath,
+                displayName = "Ogh_retained.mp4",
+                folderUri = "content://tree/custom",
+            )
+
+            LocalRecordingStorage.cleanupOrphanedStagingFiles(bridge, listOf(handle))
+            assertTrue(retained.exists())
+            assertFalse(orphan.exists())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
