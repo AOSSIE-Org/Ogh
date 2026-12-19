@@ -65,7 +65,8 @@ https://github.com/user-attachments/assets/9e8a16a1-34c3-4eb8-af97-001fa7e13671
   or a selected local image until video is shown again.
 - Scenes: named, reusable setups that each keep their own source and up to
   five image or text layers drawn into the stream, switchable from Preview
-  before or during a broadcast.
+  before or during a broadcast. Layers are placed, resized, rotated, cropped,
+  and locked on an editor canvas that previews the output.
 - Persistent video, audio, pause-image, scene, and stream-metadata settings.
 - Dropdown presets from 360p through 2160p, 15–60 fps, and 0.8–35 Mbps.
 - Android Keystore encryption for OAuth tokens and manual stream keys.
@@ -106,7 +107,8 @@ provide an application client secret.
    **System Audio**, then tap **Go Live** and grant the permissions Android
    requests.
 4. Optionally open **Settings → Scenes** to add scenes and give each one image
-   or text layers from its **Layers** menu. With more than one scene, Preview
+   or text layers from its **Layers** menu, then drag, resize, rotate, crop,
+   or lock them on the layer editor's canvas. With more than one scene, Preview
    shows a row of scene chips for switching.
 5. While live, use the scene chips, **Screen**, **Camera**/**Flip Camera**,
    **Hide Video**/**Show Video**, or **Stop**. Preview lists the enabled destinations above the stream

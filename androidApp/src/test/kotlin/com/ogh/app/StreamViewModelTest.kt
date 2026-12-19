@@ -5,6 +5,8 @@ import org.aossie.ogh.viewmodel.StreamViewModel
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.LatencyMode
+import com.ogh.shared.domain.LayerCrop
+import com.ogh.shared.domain.LayerFrame
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.OverlayPosition
 import com.ogh.shared.domain.SceneOverlays
@@ -471,6 +473,69 @@ class StreamViewModelTest {
         assertNull(vm.removeOverlay(main, "missing"))
 
         assertEquals(before, vm.scenes.value)
+    }
+
+    @Test
+    fun overlayLayout_isPlacedFreelyKeptInsideTheCanvasAndCropsOnlyImages() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+        vm.addImageOverlay(main, "content://images/logo")
+        vm.addTextOverlay(main, "Live", "#FFFFFF")
+        val (logo, title) = vm.scenes.value.active.overlays
+
+        assertNull(vm.updateOverlayLayout(main, logo.id, LayerFrame(0.9f, 0.1f, 0.3f, 0.2f), -45f))
+        val placed = vm.scenes.value.active.overlays.first()
+        assertEquals(LayerFrame(0.7f, 0.1f, 0.3f, 0.2f), placed.frame)
+        assertEquals(315f, placed.rotationDegrees)
+        assertEquals("This position can't be used", vm.updateOverlayLayout(main, logo.id, placed.frame, Float.NaN))
+
+        val crop = LayerCrop(left = 0.1f, bottom = 0.2f)
+        assertNull(vm.setOverlayCrop(main, logo.id, crop))
+        assertEquals(crop, vm.scenes.value.active.overlays.first().crop)
+        assertEquals("Only image layers can be cropped", vm.setOverlayCrop(main, title.id, crop))
+        assertEquals(
+            "Keep at least 10 % of the image in each direction",
+            vm.setOverlayCrop(main, logo.id, LayerCrop(left = 0.5f, right = 0.45f)),
+        )
+    }
+
+    @Test
+    fun lockedOverlay_keepsItsPlacementAndCannotBeRemoved() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+        vm.addImageOverlay(main, "content://images/logo")
+        vm.addTextOverlay(main, "Live", "#FFFFFF")
+        val logo = vm.scenes.value.active.overlays.first()
+        vm.setOverlayLocked(main, logo.id, true)
+        val locked = vm.scenes.value.active.overlays.first()
+
+        assertEquals("Unlock this layer to change it", vm.updateOverlayLayout(main, logo.id, LayerFrame(0f, 0f, 1f, 1f), 0f))
+        assertEquals("Unlock this layer to change it", vm.setOverlayCrop(main, logo.id, LayerCrop(left = 0.1f)))
+        vm.setOverlayPosition(main, logo.id, OverlayPosition.CENTER)
+        assertNull(vm.removeOverlay(main, logo.id))
+        assertEquals(locked, vm.scenes.value.active.overlays.first())
+
+        // Hiding, reordering and unlocking still work.
+        vm.toggleOverlayVisibility(main, logo.id)
+        vm.moveOverlay(main, logo.id, 1)
+        assertFalse(vm.scenes.value.active.overlays.last().visible)
+        vm.setOverlayLocked(main, logo.id, false)
+        assertNull(vm.updateOverlayLayout(main, logo.id, OverlayPosition.CENTER.frame, 90f))
+        assertEquals(logo.id, vm.removeOverlay(main, logo.id)?.id)
+    }
+
+    @Test
+    fun overlayEditing_isLockedWhileLive() {
+        val vm = StreamViewModel()
+        val main = vm.scenes.value.active.id
+        vm.addImageOverlay(main, "content://images/logo")
+        val logo = vm.scenes.value.active.overlays.first()
+        vm.onConnectionSuccess()
+
+        assertEquals("Stop streaming to change setup.", vm.updateOverlayLayout(main, logo.id, OverlayPosition.CENTER.frame, 0f))
+        assertEquals("Stop streaming to change setup.", vm.setOverlayCrop(main, logo.id, LayerCrop(left = 0.1f)))
+        vm.setOverlayLocked(main, logo.id, true)
+        assertEquals(logo, vm.scenes.value.active.overlays.first())
     }
 
     @Test

@@ -45,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,21 +63,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ogh.shared.domain.LayerCrop
+import com.ogh.shared.domain.LayerFrame
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.OverlayPosition
 import com.ogh.shared.domain.Scene
 import com.ogh.shared.domain.SceneOverlay
 import com.ogh.shared.domain.SceneOverlays
 import com.ogh.shared.ui.theme.OghColors
+import kotlin.math.roundToInt
 
 /** High-contrast text colors offered for text layers. */
 internal val overlayTextColors = listOf("#FFFFFF", "#000000", "#FACC15", "#D946EF", "#8B5CF6", "#22D3EE")
 
 /**
- * A scene's layers: overlays listed top first, above the scene's base source.
+ * A scene's layers: an editor canvas shaped like the stream frame, then the
+ * overlays listed top first, above the scene's base source.
  *
- * Layers are placed with presets here; free positioning is not part of this
- * screen. Operations that can fail return an error message, or null on success.
+ * A layer is selected on the canvas or in the list, then moved, resized,
+ * rotated, cropped or locked on the canvas, or snapped to a preset with
+ * Position. Operations that can fail return an error message, or null on
+ * success.
  */
 @Composable
 fun SceneLayersScreen(
@@ -90,7 +97,14 @@ fun SceneLayersScreen(
     onToggleVisibility: (overlayId: String) -> Unit,
     onMove: (overlayId: String, offset: Int) -> Unit,
     onRemove: (overlayId: String) -> Unit,
+    onUpdateLayout: (overlayId: String, frame: LayerFrame, rotationDegrees: Float) -> String?,
+    onSetCrop: (overlayId: String, crop: LayerCrop) -> String?,
+    onSetLocked: (overlayId: String, locked: Boolean) -> Unit,
+    renderPreview: LayerPreviewRenderer,
 ) {
+    var selection by rememberSaveable(scene.id) { mutableStateOf<String?>(null) }
+    // A removed layer is no longer selected.
+    val selectedId = selection?.takeIf { id -> scene.overlays.any { it.id == id } }
     var addMenuOpen by remember { mutableStateOf(false) }
     var addingText by remember { mutableStateOf(false) }
     var editTextTarget by remember { mutableStateOf<SceneOverlay?>(null) }
@@ -173,6 +187,18 @@ fun SceneLayersScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item(key = "editor") {
+                SceneLayerEditor(
+                    scene = scene,
+                    selectedId = selectedId,
+                    onSelect = { selection = it },
+                    renderPreview = renderPreview,
+                    onUpdateLayout = onUpdateLayout,
+                    onSetCrop = onSetCrop,
+                    onSetLocked = onSetLocked,
+                    onRequestRemove = { removeTarget = it },
+                )
+            }
             item {
                 Text(
                     text = if (canAdd) {
@@ -189,6 +215,8 @@ fun SceneLayersScreen(
                 LayerCard(
                     overlay = overlay,
                     unavailable = overlay.id in unavailableOverlayIds,
+                    selected = overlay.id == selectedId,
+                    onSelect = { selection = overlay.id },
                     canMoveUp = index < scene.overlays.lastIndex,
                     canMoveDown = index > 0,
                     onToggleVisibility = { onToggleVisibility(overlay.id) },
@@ -266,6 +294,8 @@ fun SceneLayersScreen(
 private fun LayerCard(
     overlay: SceneOverlay,
     unavailable: Boolean,
+    selected: Boolean,
+    onSelect: () -> Unit,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onToggleVisibility: () -> Unit,
@@ -279,7 +309,16 @@ private fun LayerCard(
     val kind = overlayKind(overlay)
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = if (selected) 2.dp else 0.dp,
+                color = if (selected) OghColors.Violet else Color.Transparent,
+                shape = RoundedCornerShape(8.dp),
+            )
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClickLabel = "Select on the canvas", onClick = onSelect)
+            .semantics { this.selected = selected },
         shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
@@ -303,7 +342,10 @@ private fun LayerCard(
                 Text(
                     text = listOfNotNull(
                         kind,
-                        OverlayPosition.of(overlay.frame)?.displayName,
+                        OverlayPosition.of(overlay.frame)?.displayName ?: "Custom",
+                        "Rotated ${overlay.rotationDegrees.roundToInt()}°".takeIf { overlay.rotationDegrees != 0f },
+                        "Cropped".takeUnless { overlay.crop.isNone },
+                        "Locked".takeIf { overlay.locked },
                         "Hidden".takeUnless { overlay.visible },
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
@@ -344,7 +386,11 @@ private fun LayerCard(
                     if (overlay.content is OverlayContent.Text) {
                         DropdownMenuItem(text = { Text("Edit text") }, onClick = { menuOpen = false; onEditText() })
                     }
-                    DropdownMenuItem(text = { Text("Position") }, onClick = { menuOpen = false; onChoosePosition() })
+                    DropdownMenuItem(
+                        text = { Text("Position") },
+                        enabled = !overlay.locked,
+                        onClick = { menuOpen = false; onChoosePosition() },
+                    )
                     DropdownMenuItem(
                         text = { Text("Bring forward") },
                         enabled = canMoveUp,
@@ -355,7 +401,11 @@ private fun LayerCard(
                         enabled = canMoveDown,
                         onClick = { menuOpen = false; onMoveDown() },
                     )
-                    DropdownMenuItem(text = { Text("Remove") }, onClick = { menuOpen = false; onRemove() })
+                    DropdownMenuItem(
+                        text = { Text("Remove") },
+                        enabled = !overlay.locked,
+                        onClick = { menuOpen = false; onRemove() },
+                    )
                 }
             }
         }
@@ -513,13 +563,13 @@ private fun PositionDialog(
     )
 }
 
-private fun overlayKind(overlay: SceneOverlay): String = when (overlay.content) {
+internal fun overlayKind(overlay: SceneOverlay): String = when (overlay.content) {
     is OverlayContent.Image -> "Image"
     is OverlayContent.Text -> "Text"
 }
 
 /** Text layers show their text; images show their kind, never their file location. */
-private fun overlayLabel(overlay: SceneOverlay): String = when (val content = overlay.content) {
+internal fun overlayLabel(overlay: SceneOverlay): String = when (val content = overlay.content) {
     is OverlayContent.Image -> "Image"
     is OverlayContent.Text -> "“${content.text}”"
 }

@@ -1,5 +1,6 @@
 package org.aossie.ogh
 
+import com.ogh.shared.domain.LayerCrop
 import com.ogh.shared.domain.LayerFrame
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.OverlayPosition
@@ -15,6 +16,14 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class OverlayCompositionTest {
+
+    @Test
+    fun croppedBounds_keepsTheMiddleOfTheImageAndIsNeverEmpty() {
+        assertEquals(PixelBounds(0, 0, 400, 300), croppedBounds(400, 300, LayerCrop.NONE))
+        assertEquals(PixelBounds(40, 30, 320, 240), croppedBounds(400, 300, LayerCrop(0.1f, 0.1f, 0.2f, 0.2f)))
+        val tiny = croppedBounds(3, 3, LayerCrop(0.45f, 0.45f, 0.45f, 0.45f))
+        assertTrue(tiny.width >= 1 && tiny.height >= 1)
+    }
 
     private val logo = overlay("logo", OverlayContent.Image("content://logo"))
     private val title = overlay("title", OverlayContent.Text("Live", "#FFFFFF"))

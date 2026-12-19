@@ -19,12 +19,20 @@ data class Scene(
  * A visual layer drawn above a scene's base source. [id] is unique within its
  * scene and stable while the overlay exists. Hidden overlays keep their place
  * in the order but are not drawn.
+ *
+ * The content is fitted into [frame], then turned clockwise by
+ * [rotationDegrees] around the frame's center. [crop] removes part of an
+ * image before it is fitted. A [locked] layer keeps its frame, rotation and
+ * crop and cannot be removed; it can still be hidden, reordered and unlocked.
  */
 data class SceneOverlay(
     val id: String,
     val content: OverlayContent,
     val frame: LayerFrame,
     val visible: Boolean = true,
+    val rotationDegrees: Float = 0f,
+    val crop: LayerCrop = LayerCrop.NONE,
+    val locked: Boolean = false,
 )
 
 /** What an overlay draws. Content always keeps its own aspect ratio inside the overlay's frame. */
@@ -58,7 +66,37 @@ data class LayerFrame(
     }
 }
 
-/** Placement presets offered until free positioning is available. */
+/**
+ * The part of an image removed before it is fitted into its frame, as
+ * fractions of the image cut from each edge. At least 10 % of the image
+ * remains in each direction.
+ */
+data class LayerCrop(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 0f,
+    val bottom: Float = 0f,
+) {
+    val isValid: Boolean
+        get() = listOf(left, top, right, bottom).all { it.isFinite() && it >= 0f && it <= MAX_EDGE } &&
+            left + right <= MAX_TOTAL + EPSILON && top + bottom <= MAX_TOTAL + EPSILON
+
+    val isNone: Boolean
+        get() = this == NONE
+
+    companion object {
+        val NONE = LayerCrop()
+
+        /** The most that can be cut from one edge. */
+        const val MAX_EDGE = 0.45f
+
+        /** The most that can be cut from two opposite edges together. */
+        const val MAX_TOTAL = 0.9f
+        private const val EPSILON = 0.0001f
+    }
+}
+
+/** Placement presets; a layer can also be placed freely in the editor. */
 enum class OverlayPosition(val displayName: String, val frame: LayerFrame) {
     FULL_FRAME("Full frame", LayerFrame(0f, 0f, 1f, 1f)),
     CENTER("Center", LayerFrame(0.25f, 0.25f, 0.5f, 0.5f)),
@@ -95,10 +133,28 @@ object SceneOverlays {
     /** Whether [overlay] can be restored and drawn. */
     fun isValid(overlay: SceneOverlay): Boolean = overlay.id.isNotBlank() &&
         overlay.frame.isValid &&
+        overlay.rotationDegrees.isFinite() && overlay.rotationDegrees >= 0f && overlay.rotationDegrees < 360f &&
+        overlay.crop.isValid &&
         when (val content = overlay.content) {
             is OverlayContent.Image -> content.uri.isNotBlank()
-            is OverlayContent.Text -> validateText(content.text) == null && isColorHex(content.colorHex)
+            is OverlayContent.Text -> validateText(content.text) == null &&
+                isColorHex(content.colorHex) &&
+                overlay.crop.isNone
         }
+
+    /**
+     * Repairs the editing state of a restored [overlay] instead of dropping it:
+     * the rotation is brought into 0–360° (0 when unusable), and a crop that is
+     * invalid or applied to text is removed.
+     */
+    fun sanitize(overlay: SceneOverlay): SceneOverlay = overlay.copy(
+        rotationDegrees = if (overlay.rotationDegrees.isFinite()) {
+            LayerGeometry.normalizeRotation(overlay.rotationDegrees)
+        } else {
+            0f
+        },
+        crop = overlay.crop.takeIf { it.isValid && overlay.content is OverlayContent.Image } ?: LayerCrop.NONE,
+    )
 
     private fun isColorHex(value: String): Boolean =
         value.length == 7 && value[0] == '#' && value.drop(1).all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
@@ -222,6 +278,7 @@ data class SceneCollection(
          * Rebuilds a collection from persisted values that may be incomplete or
          * inconsistent, keeping every scene that has a usable ID:
          * - scenes with a blank or repeated ID, and invalid or surplus overlays, are dropped;
+         * - an overlay's rotation and crop are repaired rather than dropping the overlay;
          * - names are trimmed, a blank name becomes "Scene", a long one is shortened,
          *   and a name equal to an earlier one ignoring case gets " 2", " 3", …
          *   so the same rules hold as for names entered by the user;
@@ -241,6 +298,7 @@ data class SceneCollection(
                     accepted += scene.copy(
                         name = SceneNames.unique(SceneNames.normalize(scene.name), accepted),
                         overlays = scene.overlays
+                            .map(SceneOverlays::sanitize)
                             .filter(SceneOverlays::isValid)
                             .distinctBy(SceneOverlay::id)
                             .take(SceneOverlays.MAX_PER_SCENE),

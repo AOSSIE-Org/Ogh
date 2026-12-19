@@ -1,5 +1,6 @@
 package org.aossie.ogh
 
+import com.ogh.shared.domain.LayerCrop
 import com.ogh.shared.domain.LayerFrame
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.SceneOverlay
@@ -63,6 +64,21 @@ internal fun overlayCanvas(
 }
 
 internal const val MAX_COMPOSITION_LONG_EDGE = 1920
+
+/** An integer pixel rectangle: [left] and [top] inclusive, [right] and [bottom] exclusive. */
+internal data class PixelBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+}
+
+/** The part of a [width]×[height] image that [crop] keeps; never empty. */
+internal fun croppedBounds(width: Int, height: Int, crop: LayerCrop): PixelBounds {
+    val left = (width * crop.left).roundToInt().coerceIn(0, width - 1)
+    val top = (height * crop.top).roundToInt().coerceIn(0, height - 1)
+    val right = (width - (width * crop.right).roundToInt()).coerceIn(left + 1, width)
+    val bottom = (height - (height * crop.bottom).roundToInt()).coerceIn(top + 1, height)
+    return PixelBounds(left, top, right, bottom)
+}
 
 /** One layer to draw, bottom first, in composition pixels. */
 internal data class PlannedLayer(val overlay: SceneOverlay, val rect: PixelRect)

@@ -27,11 +27,14 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -66,6 +69,7 @@ import com.ogh.shared.ui.theme.OghTheme
 import com.ogh.shared.domain.StreamingProvider
 import com.ogh.shared.domain.DestinationType
 import com.ogh.shared.domain.OverlayContent
+import com.ogh.shared.domain.SceneOverlay
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.StreamState
 import com.ogh.shared.domain.VideoSettings
@@ -107,6 +111,13 @@ class MainActivity : ComponentActivity() {
     private var previousRootScreen by mutableStateOf(Screen.PREVIEW)
     private var editDestinationId by mutableStateOf<String?>(null)
     private var editSceneId by mutableStateOf<String?>(null)
+
+    /**
+     * Draws the layer editor's preview with the output's renderer, one
+     * composition at a time and off the main thread.
+     */
+    private val editorRenderer by lazy { SceneOverlayRenderer(applicationContext) }
+    private val editorDispatcher = Dispatchers.Default.limitedParallelism(1)
 
     /** The scene an image picked from the document picker is added to. */
     private var pendingImageSceneId: String? = null
@@ -573,7 +584,23 @@ class MainActivity : ComponentActivity() {
                                             viewModel.moveOverlay(scene.id, overlayId, offset)
                                         },
                                         onRemove = { overlayId -> removeOverlay(scene.id, overlayId) },
+                                        onUpdateLayout = { overlayId, frame, rotation ->
+                                            viewModel.updateOverlayLayout(scene.id, overlayId, frame, rotation)
+                                        },
+                                        onSetCrop = { overlayId, crop ->
+                                            viewModel.setOverlayCrop(scene.id, overlayId, crop)
+                                        },
+                                        onSetLocked = { overlayId, locked ->
+                                            viewModel.setOverlayLocked(scene.id, overlayId, locked)
+                                        },
+                                        renderPreview = ::renderEditorPreview,
                                     )
+                                    // The editor's decoded images are released with the screen.
+                                    DisposableEffect(Unit) {
+                                        onDispose {
+                                            lifecycleScope.launch(editorDispatcher) { editorRenderer.clear() }
+                                        }
+                                    }
                                 }
                             }
                             Screen.DESTINATIONS -> DestinationsScreen(
@@ -668,6 +695,15 @@ class MainActivity : ComponentActivity() {
             previewServiceReady = false
         }
         super.onStop()
+    }
+
+    private suspend fun renderEditorPreview(
+        overlays: List<SceneOverlay>,
+        width: Int,
+        height: Int,
+    ): ImageBitmap? = withContext(editorDispatcher) {
+        val bitmap = editorRenderer.compose(overlays, width, height).bitmap
+        bitmap.takeUnless { it === SceneOverlayFilter.EMPTY }?.asImageBitmap()
     }
 
     override fun onDestroy() {

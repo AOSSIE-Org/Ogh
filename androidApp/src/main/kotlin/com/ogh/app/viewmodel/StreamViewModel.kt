@@ -13,6 +13,9 @@ import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.DestinationConnectionStatus
 import com.ogh.shared.domain.DestinationType
 import com.ogh.shared.domain.LogLevel
+import com.ogh.shared.domain.LayerCrop
+import com.ogh.shared.domain.LayerFrame
+import com.ogh.shared.domain.LayerGeometry
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.OverlayPosition
 import com.ogh.shared.domain.SceneOverlay
@@ -338,7 +341,34 @@ class StreamViewModel(
     }
 
     fun setOverlayPosition(sceneId: String, overlayId: String, position: OverlayPosition) {
-        updateOverlay(sceneId, overlayId) { it.copy(frame = position.frame) }
+        updateUnlockedOverlay(sceneId, overlayId) { it.copy(frame = position.frame) }
+    }
+
+    /**
+     * Places a layer freely, as the scene editor does: its frame (kept inside
+     * the canvas and above the minimum size) and its rotation. Returns an error
+     * message, or null on success.
+     */
+    fun updateOverlayLayout(sceneId: String, overlayId: String, frame: LayerFrame, rotationDegrees: Float): String? {
+        if (!rotationDegrees.isFinite() || listOf(frame.x, frame.y, frame.width, frame.height).any { !it.isFinite() }) {
+            return "This position can't be used"
+        }
+        return updateUnlockedOverlay(sceneId, overlayId) {
+            it.copy(frame = LayerGeometry.clamp(frame), rotationDegrees = LayerGeometry.normalizeRotation(rotationDegrees))
+        }
+    }
+
+    /** Crops an image layer. Returns an error message, or null on success. */
+    fun setOverlayCrop(sceneId: String, overlayId: String, crop: LayerCrop): String? {
+        if (!crop.isValid) return "Keep at least 10 % of the image in each direction"
+        val overlay = _scenes.value.find(sceneId)?.overlays?.firstOrNull { it.id == overlayId }
+        if (overlay != null && overlay.content !is OverlayContent.Image) return "Only image layers can be cropped"
+        return updateUnlockedOverlay(sceneId, overlayId) { it.copy(crop = crop) }
+    }
+
+    /** Locks or unlocks a layer's frame, rotation and crop, and its removal. */
+    fun setOverlayLocked(sceneId: String, overlayId: String, locked: Boolean) {
+        updateOverlay(sceneId, overlayId) { it.copy(locked = locked) }
     }
 
     fun toggleOverlayVisibility(sceneId: String, overlayId: String) {
@@ -355,6 +385,7 @@ class StreamViewModel(
     fun removeOverlay(sceneId: String, overlayId: String): SceneOverlay? {
         if (_streamState.value.locksConfiguration) return null
         val overlay = _scenes.value.find(sceneId)?.overlays?.firstOrNull { it.id == overlayId } ?: return null
+        if (overlay.locked) return null
         updateScenes(_scenes.value.overlayRemoved(sceneId, overlayId))
         return overlay
     }
@@ -380,6 +411,17 @@ class StreamViewModel(
         updateScenes(_scenes.value.overlayAdded(sceneId, overlay))
         log(Subsystems.STREAMER, LogLevel.INFO, "Scene layer added")
         return null
+    }
+
+    /** Like [updateOverlay], but a locked layer is left unchanged. */
+    private fun updateUnlockedOverlay(
+        sceneId: String,
+        overlayId: String,
+        transform: (SceneOverlay) -> SceneOverlay,
+    ): String? {
+        val overlay = _scenes.value.find(sceneId)?.overlays?.firstOrNull { it.id == overlayId }
+        if (overlay?.locked == true && !_streamState.value.locksConfiguration) return LAYER_LOCKED_MESSAGE
+        return updateOverlay(sceneId, overlayId, transform)
     }
 
     private fun updateOverlay(
@@ -827,6 +869,7 @@ class StreamViewModel(
     private companion object {
         const val CONFIGURATION_LOCKED_MESSAGE = "Stop streaming to change setup."
         const val SCENE_NOT_FOUND_MESSAGE = "Scene not found"
+        const val LAYER_LOCKED_MESSAGE = "Unlock this layer to change it"
         val LOGGER: Logger = Logger.getLogger(StreamViewModel::class.java.name)
     }
 }

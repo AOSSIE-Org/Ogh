@@ -572,8 +572,11 @@ uses it.
 Scenes, image layers, and text layers add no encoder, capture pipeline, or
 network path, and a live scene switch keeps RTMP connected. Video, screen, and
 camera layers would need a surface-backed filter fed by an existing RootEncoder
-source and are not implemented. Free positioning, rotation, and cropping can
-edit `LayerFrame` without changing the model. Transitions, queued switch
+source and are not implemented. Free placement edits `LayerFrame`; rotation,
+image crop, and lock are optional overlay fields, so they needed no schema
+change. The layer editor previews with the output's `SceneOverlayRenderer`
+rather than a second drawing implementation, so what is placed matches what
+is published. Transitions, queued switch
 requests, and a separate preview scene are not part of this decision; a request
 made while a switch is running is ignored and its control is disabled. Layer
 frames are fractions of the picture being published: the landscape canvas, or

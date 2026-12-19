@@ -3,6 +3,7 @@ package org.aossie.ogh.data
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.LatencyMode
+import com.ogh.shared.domain.LayerCrop
 import com.ogh.shared.domain.LayerFrame
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.OverlayPosition
@@ -126,6 +127,47 @@ class SettingsJsonCodecTest {
         val decoded = SettingsJsonCodec.decode(SettingsJsonCodec.encode(AppSettings(scenes = scenes)))
 
         assertEquals(overlays, decoded.scenes.active.overlays)
+    }
+
+    @Test
+    fun roundTrip_preservesRotationCropAndLock() {
+        val overlays = listOf(
+            SceneOverlay(
+                id = "logo",
+                content = OverlayContent.Image("content://images/logo"),
+                frame = LayerFrame(0.2f, 0.1f, 0.4f, 0.3f),
+                rotationDegrees = 22.5f,
+                crop = LayerCrop(left = 0.1f, top = 0.05f, right = 0.2f, bottom = 0f),
+                locked = true,
+            ),
+            SceneOverlay("title", OverlayContent.Text("Live now", "#FFFFFF"), OverlayPosition.BOTTOM_BAR.frame),
+        )
+        val scenes = SceneCollection(listOf(Scene("main", "Main", VideoSource.SCREEN, overlays)), "main")
+
+        val decoded = SettingsJsonCodec.decode(SettingsJsonCodec.encode(AppSettings(scenes = scenes)))
+
+        assertEquals(overlays, decoded.scenes.active.overlays)
+    }
+
+    @Test
+    fun decode_overlayWithoutEditingFields_isUprightUncroppedAndUnlocked() {
+        val document = """{"schemaVersion":3,"video":{"source":"SCREEN"},
+            "scenes":{"active":"a","items":[{"id":"a","name":"A","source":"SCREEN","overlays":[
+              {"id":"t","type":"text","text":"Hi","color":"#FFFFFF",
+               "frame":{"x":0.1,"y":0.1,"width":0.3,"height":0.3}},
+              {"id":"odd","type":"image","uri":"content://i","rotation":-90,"locked":"yes",
+               "crop":{"left":0.8,"right":0.5},
+               "frame":{"x":0.1,"y":0.5,"width":0.3,"height":0.3}}]}]}}"""
+
+        val overlays = SettingsJsonCodec.decode(document).scenes.active.overlays
+
+        assertEquals(listOf("t", "odd"), overlays.map(SceneOverlay::id))
+        assertEquals(0f, overlays[0].rotationDegrees)
+        assertEquals(LayerCrop.NONE, overlays[0].crop)
+        assertEquals(false, overlays[0].locked)
+        // Repaired, not dropped: the rotation is normalized and the impossible crop removed.
+        assertEquals(270f, overlays[1].rotationDegrees)
+        assertEquals(LayerCrop.NONE, overlays[1].crop)
     }
 
     @Test

@@ -57,6 +57,15 @@ tags: [smoke]
 - tapOn: "Position"
 - tapOn: "Top right"
 - assertVisible: "Text · Top right"
+
+# Select the layer for the editor, lock it, then unlock and rotate it.
+- tapOn: "“Maestro caption”"
+- assertVisible: "Layer editor for Maestro Studio"
+- tapOn: "Lock"
+- assertVisible: "Text · Top right · Locked"
+- tapOn: "Unlock"
+- tapOn: "Rotate 90°"
+- assertVisible: "Text · Top right · Rotated 90°"
 - tapOn: "Back"
 
 # Delete the duplicate; the last scene can never be deleted.

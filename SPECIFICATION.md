@@ -275,7 +275,9 @@ changes once created. The Preview **Screen**/**Camera** controls change the
 active scene's base source, so the captured source and the active scene never
 disagree.
 
-**Layers** lists a scene's overlays top first above its base source. **+ Add**
+**Layers** opens with an editor canvas shaped like the published picture (16:9;
+a camera scene can also be previewed held upright, 9:16), followed by the
+scene's overlays listed top first above its base source. **+ Add**
 adds an **Image** (chosen with Android `OpenDocument`, read access retained,
 never copied) or a single line of **Text** (1–80 characters, one of six
 high-contrast colors). Each layer has a visibility switch and a **⋮** menu with
@@ -283,7 +285,25 @@ Edit text (text only), Position, Bring forward, Send backward, and Remove.
 Position offers presets: Full frame, Center, the four corners, Top bar, and
 Bottom bar; images default to Top right and text to Bottom bar. Content is
 fitted inside its frame without distortion; in a camera scene held upright,
-positions are relative to the portrait camera picture. Hidden layers keep their
+positions are relative to the portrait camera picture.
+
+The editor canvas draws the layers with the same renderer as the stream, over
+a placeholder naming the base source. A layer is selected by tapping it on the
+canvas or its card in the list (Escape or tapping empty canvas clears the
+selection). The selected layer can be dragged to move it, resized from a
+corner handle (the opposite corner stays put, also when rotated), rotated
+with the round handle above it (snapping to multiples of 45° within 4°), or
+pinched to scale and rotate. A gesture is shown live and saved once, when it
+ends; frames stay inside the canvas and at least 5 % in each direction. Below
+the canvas, **Lock**/**Unlock**, **Rotate 90°**, **Straighten**, **Crop**
+(images only: left, top, right, and bottom sliders up to 45 % each, keeping at
+least 10 % of the image, and **Reset crop**), and **Remove** act on it. With a
+keyboard, arrow keys move it by 1 % (Shift: 5 %), +/- scale it, R rotates it by
+90°, and Delete asks to remove it; each change is also a screen-reader action
+on the layer. A locked layer can be selected and shown or hidden but not
+moved, resized, rotated, cropped, set to a preset, or removed. Cards show
+**Custom** for a frame that is not a preset, and **Rotated N°**, **Cropped**,
+and **Locked** when they apply. Hidden layers keep their
 place and are not drawn. An image that can no longer be read is left out of the output
 and marked **Can't be shown** on the active scene's Layers screen, and Preview
 shows **⚠ N layer(s) in <scene> can't be shown** before and during a session.
@@ -542,7 +562,10 @@ Scene layers and the pause slate are drawn by one service-owned
 `SceneOverlayFilter`, a full-texture RootEncoder image filter and the only
 filter Ogh adds. `SceneOverlayRenderer` composes the visible layers, bottom
 first, into one transparent bitmap with Android `Canvas` (or the slate while
-video is hidden). RootEncoder 2.7.5 applies one queued filter operation per
+video is hidden), cropping each image's source and rotating each layer about
+its frame's center. The Layers editor uses a separate instance of the same
+renderer, on one background thread at a canvas of at most 960 px on its long
+edge, and releases its decoded images when the screen closes. RootEncoder 2.7.5 applies one queued filter operation per
 rendered frame and keeps that queue across a GL stop/start, so Ogh never
 changes filters to change content: a composed bitmap is handed to the GL thread
 (`FrameContentHandOff`) and loaded in the filter's draw call, so every scene
@@ -681,7 +704,9 @@ the user's token and no secret.
 - `AppSettings`, `VideoSettings`, `AudioSettings`, `VideoSource`, and
   `Resolution`;
 - `Scene`, `SceneCollection`, `SceneOverlay`, `OverlayContent`, `LayerFrame`,
-  `OverlayPosition`, and the `SceneNames`/`SceneOverlays` validation rules;
+  `OverlayPosition`, `LayerCrop`, and the `SceneNames`/`SceneOverlays` validation rules;
+- `LayerGeometry` for the layer editor's move, resize, rotate, snap, and
+  hit-test math;
 - `Destination` and `DestinationType`;
 - `DestinationRepository` for observable, platform-free collection behavior;
 - `StreamEndpointPlanner` for enabled manual/provider endpoint selection;
@@ -716,10 +741,14 @@ Settings decode field-by-field against `AppSettings()` defaults so missing or
 unknown enum values safely use current defaults. A corrupt complete settings
 document falls back to defaults. Schema 2 added `scenes` (`active` and ordered
 `items` with `id`, `name`, `source`); schema 3 added each scene's `overlays`
-(`id`, `type` `image`/`text`, `uri` or `text`/`color`, `frame`, `visible`). A
+(`id`, `type` `image`/`text`, `uri` or `text`/`color`, `frame`, `visible`),
+later joined by the optional `rotation` (degrees, 0 when absent), `crop`
+(`left`/`top`/`right`/`bottom` fractions, images only, absent when uncropped),
+and `locked` (false when absent) without a schema change. A
 schema 1 document becomes one **Main** scene using its `video.source`; a scene
 without `overlays` has none. Scenes without a usable ID and malformed overlays
-are dropped without losing the rest; names are trimmed, repaired when blank or
+are dropped without losing the rest, while an unusable rotation or crop is
+reset instead of dropping its layer; names are trimmed, repaired when blank or
 too long, and made unique ignoring case ("Name 2", "Name 3", …) so restored
 scenes follow the same rules as entered ones, and the active scene's source wins over a disagreeing
 `video.source`, which is still written. DataStore writes replace the full immutable
@@ -814,7 +843,7 @@ nix develop --command bash -lc \
 Shared tests cover defaults, destination collection behavior, endpoint
 planning/joining, configuration-lock policy, statistics formatting, RTMP
 validation, and scene and overlay rules (operations, limits, naming, and
-restoring persisted data). Android JVM tests cover ViewModel state/destination
+restoring persisted data), and layer-editor geometry. Android JVM tests cover ViewModel state/destination
 and scene/layer behavior including the layer warning, layer layout and
 composition planning, the frame hand-off (latest wins, new-source-frame gating
 and timeout, waiting for a drawn frame), bounded image retention, and
@@ -843,8 +872,9 @@ The Maestro suite runs in this order:
 
 1. initial Settings setup, Preview controls, navigation, and settings/process-death persistence;
 2. manual destination add/edit/delete;
-3. scene create/rename/duplicate/delete, name validation, a text layer, and
-   persistence across restart;
+3. scene create/rename/duplicate/delete, name validation, a text layer, its
+   selection, lock, and rotation in the layer editor, and persistence across
+   restart;
 4. YouTube authorization origin loading; and
 5. Twitch activation origin loading.
 
@@ -888,7 +918,7 @@ public identifiers and are unrelated to release-signing secrets.
 
 The implemented application has no hosted backend, Ogh identity, media relay,
 recording, chat, video/screen/camera layers, picture-in-picture camera
-composition, multi-camera composition, free-form layer positioning, scene
+composition, multi-camera composition, scene
 transitions, adaptive bitrate controller, automatic network handoff,
 desktop/iOS binary, or unattended restart after process death.
 

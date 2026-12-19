@@ -8,6 +8,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.LayerFrame
+import com.ogh.shared.domain.LayerCrop
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.SceneOverlay
 import com.ogh.shared.domain.Scene
@@ -61,7 +62,9 @@ class SettingsRepository(context: Context) : AppSettingsStore {
  * Version 2 adds `scenes`. A version 1 document has none, so it is restored as
  * the single default scene using the stored `video.source`. `video.source` is
  * still written and always equals the active scene's source. Version 3 adds
- * each scene's `overlays`; a scene without them has none.
+ * each scene's `overlays`; a scene without them has none. An overlay's
+ * `rotation`, `crop` and `locked` are optional: without them it is upright,
+ * uncropped and unlocked, so they need no new version.
  */
 internal object SettingsJsonCodec {
     const val SCHEMA_VERSION = 3
@@ -202,6 +205,16 @@ internal object SettingsJsonCodec {
             put("width", overlay.frame.width.toDouble())
             put("height", overlay.frame.height.toDouble())
         })
+        put("rotation", overlay.rotationDegrees.toDouble())
+        if (!overlay.crop.isNone) {
+            put("crop", JSONObject().apply {
+                put("left", overlay.crop.left.toDouble())
+                put("top", overlay.crop.top.toDouble())
+                put("right", overlay.crop.right.toDouble())
+                put("bottom", overlay.crop.bottom.toDouble())
+            })
+        }
+        put("locked", overlay.locked)
         when (val content = overlay.content) {
             is OverlayContent.Image -> {
                 put("type", "image")
@@ -233,6 +246,16 @@ internal object SettingsJsonCodec {
                 height = frame.optDouble("height", Double.NaN).toFloat(),
             ),
             visible = json.optBoolean("visible", true),
+            rotationDegrees = json.optDouble("rotation", 0.0).toFloat(),
+            crop = json.optJSONObject("crop")?.let { crop ->
+                LayerCrop(
+                    left = crop.optDouble("left", 0.0).toFloat(),
+                    top = crop.optDouble("top", 0.0).toFloat(),
+                    right = crop.optDouble("right", 0.0).toFloat(),
+                    bottom = crop.optDouble("bottom", 0.0).toFloat(),
+                )
+            } ?: LayerCrop.NONE,
+            locked = json.optBoolean("locked", false),
         )
     }
 

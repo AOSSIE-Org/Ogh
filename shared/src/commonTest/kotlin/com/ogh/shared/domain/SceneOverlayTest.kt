@@ -89,6 +89,40 @@ class SceneOverlayTest {
     }
 
     @Test
+    fun restore_repairsRotationAndCropInsteadOfDroppingTheLayer() {
+        val crop = LayerCrop(left = 0.1f, top = 0.2f)
+        val overlays = listOf(
+            logo.copy(id = "turned", rotationDegrees = -90f, crop = crop, locked = true),
+            logo.copy(id = "nan-rotation", rotationDegrees = Float.NaN),
+            logo.copy(id = "over-cropped", crop = LayerCrop(left = 0.5f, right = 0.5f)),
+            title.copy(id = "cropped-text", crop = crop),
+        )
+
+        val restored = SceneCollection.restore(
+            scenes = listOf(Scene("main", "Main", VideoSource.SCREEN, overlays)),
+            activeSceneId = "main",
+            fallbackSource = VideoSource.SCREEN,
+        ).active.overlays.associateBy(SceneOverlay::id)
+
+        assertEquals(4, restored.size)
+        assertEquals(270f, restored.getValue("turned").rotationDegrees)
+        assertEquals(crop, restored.getValue("turned").crop)
+        assertTrue(restored.getValue("turned").locked)
+        assertEquals(0f, restored.getValue("nan-rotation").rotationDegrees)
+        assertEquals(LayerCrop.NONE, restored.getValue("over-cropped").crop)
+        assertEquals(LayerCrop.NONE, restored.getValue("cropped-text").crop)
+    }
+
+    @Test
+    fun isValid_checksRotationAndCrop() {
+        assertTrue(SceneOverlays.isValid(logo.copy(rotationDegrees = 359.5f, crop = LayerCrop(0.45f, 0f, 0.45f, 0f))))
+        assertFalse(SceneOverlays.isValid(logo.copy(rotationDegrees = 360f)))
+        assertFalse(SceneOverlays.isValid(logo.copy(crop = LayerCrop(left = 0.46f))))
+        assertFalse(SceneOverlays.isValid(logo.copy(crop = LayerCrop(top = -0.1f))))
+        assertFalse(SceneOverlays.isValid(title.copy(crop = LayerCrop(left = 0.1f))))
+    }
+
+    @Test
     fun validateText_rejectsBlankAndLongText() {
         assertEquals("Enter some text", SceneOverlays.validateText("   "))
         assertEquals("Use 80 characters or fewer", SceneOverlays.validateText("x".repeat(81)))

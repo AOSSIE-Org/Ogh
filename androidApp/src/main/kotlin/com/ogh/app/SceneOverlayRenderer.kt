@@ -5,9 +5,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.toColorInt
+import androidx.core.graphics.withRotation
 import androidx.core.net.toUri
 import com.ogh.shared.domain.OverlayContent
 import com.ogh.shared.domain.SceneOverlay
@@ -15,8 +17,10 @@ import kotlin.math.ceil
 
 /**
  * Composes a scene's visible layers, bottom first, into one transparent bitmap
- * for [SceneOverlayFilter]. Images are decoded downsampled and kept only while
- * the current composition uses them; text is drawn with the platform font.
+ * for [SceneOverlayFilter], with each layer's crop and rotation applied. The
+ * scene editor previews layers with the same renderer, so the preview matches
+ * the output. Images are decoded downsampled and kept only while the current
+ * composition uses them; text is drawn with the platform font.
  */
 internal class SceneOverlayRenderer(context: Context) {
 
@@ -48,7 +52,9 @@ internal class SceneOverlayRenderer(context: Context) {
 
         val plan = planLayers(visible, canvasWidth, canvasHeight) { overlay ->
             when (val content = overlay.content) {
-                is OverlayContent.Image -> images.get(content.uri)?.let { it.width to it.height }
+                is OverlayContent.Image -> images.get(content.uri)?.let { image ->
+                    croppedBounds(image.width, image.height, overlay.crop).let { it.width to it.height }
+                }
                 is OverlayContent.Text -> measureText(content.text)
             }
         }
@@ -58,11 +64,15 @@ internal class SceneOverlayRenderer(context: Context) {
         val canvas = Canvas(bitmap)
         plan.layers.forEach { (overlay, rect) ->
             val target = RectF(rect.left, rect.top, rect.left + rect.width, rect.top + rect.height)
-            when (val content = overlay.content) {
-                is OverlayContent.Image -> images.get(content.uri)?.let { image ->
-                    canvas.drawBitmap(image, null, target, imagePaint)
+            // The content is centered in its frame, so this turns it around the frame's center.
+            canvas.withRotation(overlay.rotationDegrees, target.centerX(), target.centerY()) {
+                when (val content = overlay.content) {
+                    is OverlayContent.Image -> images.get(content.uri)?.let { image ->
+                        val kept = croppedBounds(image.width, image.height, overlay.crop)
+                        drawBitmap(image, Rect(kept.left, kept.top, kept.right, kept.bottom), target, imagePaint)
+                    }
+                    is OverlayContent.Text -> drawText(this, content, target)
                 }
-                is OverlayContent.Text -> drawText(canvas, content, target)
             }
         }
         return Composition(bitmap, plan.unavailable)
