@@ -1,0 +1,79 @@
+appId: org.aossie.ogh
+name: Scene and layer management
+tags: [smoke]
+---
+- setOrientation: PORTRAIT
+- launchApp:
+    clearState: true
+- assertVisible: "Set up Ogh"
+- scrollUntilVisible:
+    element:
+      text: "Scenes"
+    direction: DOWN
+- tapOn:
+    text: "Scenes"
+- assertVisible: "Main"
+- assertVisible: "Active"
+
+# Create, rename, and duplicate a scene.
+- tapOn: "Add scene"
+- assertVisible: "New scene"
+- tapOn: "Scene name"
+- inputText: "Maestro Desk"
+- tapOn: "Create"
+- assertVisible: "Maestro Desk"
+- tapOn: "More options for Maestro Desk"
+- tapOn: "Rename"
+- assertVisible: "Rename scene"
+- eraseText: 40
+- inputText: "Maestro Studio"
+- tapOn: "Save"
+- assertVisible: "Maestro Studio"
+- tapOn: "More options for Maestro Studio"
+- tapOn: "Duplicate"
+- assertVisible: "Maestro Studio copy"
+
+# A duplicate name is rejected in place.
+- tapOn: "Add scene"
+- tapOn: "Scene name"
+- inputText: "maestro studio"
+- tapOn: "Create"
+- assertVisible: "A scene with this name already exists"
+- tapOn: "Cancel"
+
+# Add a text layer to the scene.
+- tapOn: "More options for Maestro Studio"
+- tapOn: "Layers"
+- assertVisible: "Maestro Studio layers"
+- tapOn: "Add layer"
+- tapOn: "Text"
+- assertVisible: "New text layer"
+- tapOn: "Layer text"
+- inputText: "Maestro caption"
+- tapOn: "Add"
+- assertVisible: "“Maestro caption”"
+- assertVisible: "Text · Bottom bar"
+- tapOn: "More options for “Maestro caption”"
+- tapOn: "Position"
+- tapOn: "Top right"
+- assertVisible: "Text · Top right"
+- tapOn: "Back"
+
+# Delete the duplicate; the last scene can never be deleted.
+- tapOn: "More options for Maestro Studio copy"
+- tapOn: "Delete"
+- assertVisible: "Delete Maestro Studio copy?"
+- tapOn: "Delete"
+- assertNotVisible: "Maestro Studio copy"
+
+# Scenes and layers survive a restart.
+- stopApp
+- launchApp
+- scrollUntilVisible:
+    element:
+      text: "Scenes"
+    direction: DOWN
+- tapOn:
+    text: "Scenes"
+- assertVisible: "Maestro Studio"
+- assertVisible: "Screen · 1 layer"

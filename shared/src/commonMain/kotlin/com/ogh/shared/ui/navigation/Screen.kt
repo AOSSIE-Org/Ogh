@@ -12,6 +12,8 @@ enum class Screen(val route: String, val title: String) {
     ADD_DESTINATION("add_destination", "Add Destination"),
     EDIT_DESTINATION("edit_destination", "Edit Destination"),
     SETTINGS("settings", "Settings"),
+    SCENES("scenes", "Scenes"),
+    SCENE_LAYERS("scene_layers", "Scene Layers"),
     ACCOUNTS("accounts", "Platforms"),
     ABOUT("about", "About"),
 }
