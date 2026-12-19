@@ -41,6 +41,7 @@ import com.ogh.shared.domain.AudioConfig
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.SceneOverlay
 import com.ogh.shared.domain.SceneTransition
+import com.ogh.shared.domain.DestinationConnectionStatus
 import com.ogh.shared.domain.VideoConfig
 import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
@@ -134,6 +135,8 @@ class ScreenCaptureService : Service() {
     @Volatile
     var connectionCallback: ConnectChecker? = null
 
+    private val statusRouter = DestinationStatusRouter()
+
     /**
      * Per-output RTMP state for the current pipeline; stale pipelines' callbacks are
      * ignored. When every output of a pipeline has ended, the session that owns that
@@ -144,6 +147,7 @@ class ScreenCaptureService : Service() {
         onAllOutputsEnded = { pipeline ->
             projectionCallbackHandler.post { finishSessionIfCurrent(pipeline) }
         },
+        onOutputStatus = statusRouter::report,
         log = { message, isError -> if (isError) Log.e(TAG, message) else Log.i(TAG, message) },
     )
 
@@ -184,6 +188,15 @@ class ScreenCaptureService : Service() {
      */
     @Volatile
     var overlayAvailabilityListener: ((Set<String>) -> Unit)? = null
+
+    /**
+     * Receives per-destination connection status, by output index (the order of
+     * the endpoints passed to [startStreams]), for the pipeline that is current
+     * when it is bound; reports from earlier pipelines are dropped.
+     */
+    fun bindDestinationStatusListener(listener: (index: Int, status: DestinationConnectionStatus) -> Unit) {
+        statusRouter.bind(outputs.currentPipeline(), listener)
+    }
 
     private var videoConfig = VideoConfig()
     private var audioConfig = AudioConfig()
@@ -261,6 +274,7 @@ class ScreenCaptureService : Service() {
         preparedPreview = null
         sessionPrepared = false
         connectionCallback = null
+        statusRouter.clear()
         outputs.retire()
         overlayRenderer.clear()
     }
@@ -1076,6 +1090,7 @@ class ScreenCaptureService : Service() {
         preparedPreview = null
         sessionPrepared = false
         connectionCallback = null
+        statusRouter.clear()
         destinationCount = 1
         initializeStream(destinationCount)
         stopSelf()
