@@ -43,7 +43,7 @@ fun OghNavigationBar(
 ) {
     val activeTab = when (currentScreen) {
         Screen.PREVIEW -> NavTab.STREAM
-        Screen.SETTINGS, Screen.DESTINATIONS, Screen.ACCOUNTS,
+        Screen.SETTINGS, Screen.DESTINATIONS, Screen.ACCOUNTS, Screen.SCENES, Screen.SCENE_LAYERS,
         Screen.ADD_DESTINATION, Screen.EDIT_DESTINATION -> NavTab.SETTINGS
         Screen.ABOUT -> NavTab.ABOUT
     }
