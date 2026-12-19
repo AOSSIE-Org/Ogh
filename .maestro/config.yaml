@@ -6,5 +6,6 @@ executionOrder:
   flowsOrder:
     - app-navigation
     - destination-crud
+    - scene-management
     - youtube-authorization-page
     - twitch-authorization-page

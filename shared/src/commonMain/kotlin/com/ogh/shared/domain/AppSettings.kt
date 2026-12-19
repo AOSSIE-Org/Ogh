@@ -8,11 +8,14 @@ package com.ogh.shared.domain
  * @property videoSettings Video encoding configuration.
  * @property audioSettings Audio configuration.
  * @property streamMetadata Metadata applied to supported OAuth providers.
+ * @property scenes The user's scenes. The active scene's source is always
+ * [VideoSettings.source].
  */
 data class AppSettings(
     val videoSettings: VideoSettings = VideoSettings(),
     val audioSettings: AudioSettings = AudioSettings(),
     val streamMetadata: StreamMetadata = StreamMetadata(),
+    val scenes: SceneCollection = SceneCollection.default(videoSettings.source),
 )
 
 /**

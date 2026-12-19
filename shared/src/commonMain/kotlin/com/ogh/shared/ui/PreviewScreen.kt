@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.TextAutoSize
@@ -34,6 +36,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -73,6 +77,7 @@ import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.Destination
 import com.ogh.shared.domain.DestinationConnectionStatus
 import com.ogh.shared.domain.StreamState
+import com.ogh.shared.domain.SceneCollection
 import com.ogh.shared.domain.StreamingStats
 import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
@@ -90,6 +95,9 @@ data class PreviewUiState(
     val audioSettings: AudioSettings,
     val availableVideoSources: List<VideoSource>,
     val isSourceSwitching: Boolean = false,
+    val scenes: SceneCollection = SceneCollection.default(videoSettings.source),
+    /** Why some of the active scene's layers are not drawn, or null. */
+    val layerWarning: String? = null,
     /** Per-destination RTMP state for the current session, keyed by destination ID. */
     val destinationStatuses: Map<String, DestinationConnectionStatus> = emptyMap(),
 )
@@ -114,6 +122,7 @@ fun PreviewScreen(
     onPauseVideo: () -> Unit,
     onResumeVideo: () -> Unit,
     onOpenDestinations: () -> Unit,
+    onSelectScene: (String) -> Unit = {},
 ) {
     val isPreparing = state.streamState == StreamState.PREPARING
     val isStreaming = state.streamState == StreamState.STREAMING
@@ -131,6 +140,7 @@ fun PreviewScreen(
                     selectedSource = state.videoSettings.source,
                     audioSettings = state.audioSettings,
                     destinations = state.destinations,
+                    scenes = state.scenes,
                     cameraCount = cameraCount,
                     streamState = state.streamState,
                     isSourceSwitching = state.isSourceSwitching,
@@ -144,6 +154,7 @@ fun PreviewScreen(
                     onPauseVideo = onPauseVideo,
                     onResumeVideo = onResumeVideo,
                     onOpenDestinations = onOpenDestinations,
+                    onSelectScene = onSelectScene,
                 )
             },
         ) { innerPadding ->
@@ -198,6 +209,7 @@ fun PreviewScreen(
                             problems = summary.problems,
                         )
                     }
+                    state.layerWarning?.let { warning -> LayerWarning(warning) }
                 }
 
                 if (!isStreaming && !isPaused && !isPreparing) {
@@ -222,6 +234,7 @@ private fun PreviewControls(
     selectedSource: VideoSource,
     audioSettings: AudioSettings,
     destinations: List<Destination>,
+    scenes: SceneCollection,
     cameraCount: Int,
     streamState: StreamState,
     isSourceSwitching: Boolean,
@@ -235,6 +248,7 @@ private fun PreviewControls(
     onPauseVideo: () -> Unit,
     onResumeVideo: () -> Unit,
     onOpenDestinations: () -> Unit,
+    onSelectScene: (String) -> Unit,
 ) {
     val isPreparing = streamState == StreamState.PREPARING
     val isPaused = streamState == StreamState.PAUSED
@@ -294,13 +308,37 @@ private fun PreviewControls(
                 .padding(horizontal = OghSpacing.Large, vertical = OghSpacing.Medium),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val showScenes = scenes.scenes.size > 1
             // Where Go Live will publish. Destinations cannot change during a session,
             // and live per-destination state is shown in the status card instead.
-            if (!streamState.locksConfiguration) {
+            val showDestinations = !streamState.locksConfiguration
+            val sceneSelector: @Composable (Modifier) -> Unit = { modifier ->
+                SceneSelector(
+                    scenes = scenes,
+                    enabled = canChangeSource,
+                    onSelectScene = onSelectScene,
+                    modifier = modifier,
+                )
+            }
+            val destinationStrip: @Composable (Modifier) -> Unit = { modifier ->
                 DestinationStrip(
                     enabledDestinations = enabledDestinations,
                     onOpenDestinations = onOpenDestinations,
+                    modifier = modifier,
                 )
+            }
+            if (showScenes && showDestinations && useSingleRow) {
+                // Landscape height is scarce: scenes and destinations share one row.
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(OghSpacing.Medium),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    sceneSelector(Modifier.weight(1f))
+                    destinationStrip(Modifier.weight(1f))
+                }
+            } else {
+                if (showScenes) sceneSelector(Modifier.fillMaxWidth())
+                if (showDestinations) destinationStrip(Modifier.fillMaxWidth())
             }
             if (useSingleRow) {
                 ControlRow {
@@ -344,10 +382,11 @@ private fun ControlRow(
 private fun DestinationStrip(
     enabledDestinations: List<Destination>,
     onOpenDestinations: (() -> Unit)?,
+    modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
     if (enabledDestinations.isEmpty()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = modifier,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -364,8 +403,7 @@ private fun DestinationStrip(
     }
     val description = "Sending to " + enabledDestinations.joinToString { it.name }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .horizontalScroll(rememberScrollState())
             // The chips sit directly above Go Live, so the label is spoken, not drawn.
             .clearAndSetSemantics { contentDescription = description },
@@ -399,6 +437,65 @@ private fun DestinationStrip(
                     modifier = Modifier.widthIn(max = 160.dp),
                 )
             }
+        }
+    }
+}
+
+/**
+ * Says which layers are missing from the output. Separate from the session
+ * status, so operation errors and this warning never replace each other.
+ */
+@Composable
+private fun LayerWarning(message: String) {
+    Text(
+        text = "⚠ $message",
+        style = MaterialTheme.typography.bodyMedium,
+        color = OghColors.Warning,
+        modifier = Modifier
+            .background(Color.Black.copy(alpha = 0.6f), MaterialTheme.shapes.medium)
+            .padding(horizontal = OghSpacing.Medium, vertical = OghSpacing.Small)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    )
+}
+
+/**
+ * Switches between saved scenes, before or during a session. Shown only when
+ * more than one scene exists, so a single-scene setup keeps the plain controls.
+ */
+@Composable
+private fun SceneSelector(
+    scenes: SceneCollection,
+    enabled: Boolean,
+    onSelectScene: (String) -> Unit,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+) {
+    LazyRow(
+        modifier = modifier.semantics { contentDescription = "Scenes" },
+        horizontalArrangement = Arrangement.spacedBy(OghSpacing.Small),
+    ) {
+        items(scenes.scenes, key = { it.id }) { scene ->
+            val selected = scene.id == scenes.activeSceneId
+            FilterChip(
+                selected = selected,
+                enabled = enabled,
+                onClick = { if (!selected) onSelectScene(scene.id) },
+                label = {
+                    Text(scene.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
+                modifier = Modifier.heightIn(min = 48.dp),
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = Color.Transparent,
+                    labelColor = Color.White,
+                    selectedContainerColor = OghColors.Violet.copy(alpha = 0.24f),
+                    selectedLabelColor = OghColors.VioletLight,
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = enabled,
+                    selected = selected,
+                    borderColor = OghColors.Outline,
+                    selectedBorderColor = OghColors.Violet,
+                ),
+            )
         }
     }
 }
