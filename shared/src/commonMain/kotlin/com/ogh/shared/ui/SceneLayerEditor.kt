@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -236,7 +239,6 @@ private fun EditorCanvas(
             value = renderPreview(shown, renderWidth, renderHeight)
         }
 
-        // Not clipped, so handles of a layer at an edge stay visible.
         Box(
             modifier = Modifier
                 .size(width, height)
@@ -418,7 +420,15 @@ private fun EditorCanvas(
                     )
                 }
             }
-            LayerOutlines(shown = shown, selected = selected)
+            // Handles at an edge stay visible; a rotated frame never spills over the tools.
+            Box(
+                Modifier
+                    .requiredSize(width + HandleMargin * 2, height + HandleMargin * 2)
+                    .clipToBounds()
+                    .padding(HandleMargin),
+            ) {
+                LayerOutlines(shown = shown, selected = selected)
+            }
             LayerSemantics(
                 shown = shown,
                 selected = selected,
@@ -432,6 +442,9 @@ private fun EditorCanvas(
 }
 
 private val RotationHandleDistance = 28.dp
+
+/** How far outlines and handles may be drawn outside the canvas. */
+private val HandleMargin = 12.dp
 
 /** The rotation handle above the layer, or below it when there is no room above. */
 private fun rotationHandle(overlay: SceneOverlay, width: Float, height: Float, distance: Float): CanvasPoint {
