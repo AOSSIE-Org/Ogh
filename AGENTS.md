@@ -171,7 +171,7 @@ Before completion:
 
 ## Pull-request review and merge readiness
 
-Apply the scope and independence rules in `CONTRIBUTING.md` to every review.
+Apply the scope and independence rules in `README.md` (Pull-request scope and independence) to every review.
 Review the actual change, not just its description or the CI badge.
 
 - Establish the intended outcome and issue acceptance criteria. Compare the
@@ -219,7 +219,8 @@ reconstruct the current application when read with the source tree:
 - `DECISIONS.md`: accepted architectural choices and consequences;
 - `OAUTH_SETUP.md`: provider-console configuration matching the code;
 - `PRIVACY.md`: public data-use statement;
-- `CONTRIBUTING.md`: contributor workflow and quality gates;
+- `README.md`: setup, validation, review checklist, releases and pull-request rules
+  (`CONTRIBUTING.md` points to AOSSIE's org-wide contribution guidelines);
 - `CHANGELOG.md`: user-visible release history.
 
 Do not add future roadmaps or milestone plans to these documents. Describe
