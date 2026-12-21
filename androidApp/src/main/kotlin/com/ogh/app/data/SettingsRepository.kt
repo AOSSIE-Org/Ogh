@@ -2,12 +2,14 @@ package org.aossie.ogh.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings
 import com.ogh.shared.domain.StreamMetadata
+import com.ogh.shared.domain.StreamingProvider
 import com.ogh.shared.domain.VideoSettings
 import java.io.IOException
 import kotlinx.coroutines.flow.catch
@@ -23,8 +25,15 @@ interface AppSettingsStore {
     suspend fun save(settings: AppSettings)
 }
 
-/** Stores the complete immutable settings snapshot transactionally in DataStore. */
-class SettingsRepository(context: Context) : AppSettingsStore {
+/** Provider selection contains only independent, non-secret on/off preferences. */
+interface ProviderDestinationSettings {
+    suspend fun loadEnabled(): Map<StreamingProvider, Boolean>
+    suspend fun setEnabled(provider: StreamingProvider, enabled: Boolean)
+    suspend fun clearEnabled(provider: StreamingProvider)
+}
+
+/** Stores non-secret settings transactionally in DataStore. */
+class SettingsRepository(context: Context) : AppSettingsStore, ProviderDestinationSettings {
     private val dataStore = context.applicationContext.settingsDataStore
 
     override suspend fun load(): AppSettings = dataStore.data
@@ -43,7 +52,28 @@ class SettingsRepository(context: Context) : AppSettingsStore {
         }
     }
 
+    override suspend fun loadEnabled(): Map<StreamingProvider, Boolean> {
+        val preferences = dataStore.data.first()
+        return StreamingProvider.entries.associateWith { provider ->
+            preferences[providerEnabledKey(provider)] ?: true
+        }
+    }
+
+    override suspend fun setEnabled(provider: StreamingProvider, enabled: Boolean) {
+        dataStore.edit { it[providerEnabledKey(provider)] = enabled }
+    }
+
+    override suspend fun clearEnabled(provider: StreamingProvider) {
+        dataStore.edit { it.remove(providerEnabledKey(provider)) }
+    }
+
     private companion object {
+        fun providerEnabledKey(provider: StreamingProvider): Preferences.Key<Boolean> =
+            when (provider) {
+                StreamingProvider.YOUTUBE -> booleanPreferencesKey("youtube_destination_enabled")
+                StreamingProvider.TWITCH -> booleanPreferencesKey("twitch_destination_enabled")
+            }
+
         val SETTINGS_JSON: Preferences.Key<String> = stringPreferencesKey("settings_json_v1")
     }
 }
