@@ -723,7 +723,7 @@ diagnostics as workflow artifacts.
 
 A semantic-version tag push or a manually dispatched GitHub **Release** workflow
 runs the release gate, derives the APK version, requires the four Android
-signing secrets documented in `CONTRIBUTING.md`, builds a
+signing secrets documented in `README.md` (Tagged releases), builds a
 release APK without a debug fallback, verifies its signature with `apksigner`,
 and publishes the APK plus SHA-256 checksum. OAuth client IDs remain tracked
 public identifiers and are unrelated to release-signing secrets.
