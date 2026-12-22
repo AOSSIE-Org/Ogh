@@ -1,6 +1,6 @@
 # Ogh — GSoC 2027 prototype submissions
 
-This branch is for independent applicant submissions for the Everhush OGH idea. The project source is on the [default development branch](https://github.com/AOSSIE-Org/Ogh/tree/master); it is intentionally not copied here.
+This branch is for independent applicant submissions for the Everhush OGH idea. The project source is on the [default development branch](https://github.com/everhush/Ogh/tree/master); it is intentionally not copied here.
 
 1. Fork the repository and start from `prototype-gsoc-2027`.
 2. Create `PROTOTYPE/<your GitHub username>/` using your actual GitHub login. Keep all submission files in your own directory; leave the example placeholder, other submissions and shared files unchanged.
