@@ -42,6 +42,7 @@ import androidx.lifecycle.ViewModelProvider
 import org.aossie.ogh.oauth.OAuthConfig
 import org.aossie.ogh.oauth.OAuthManager
 import org.aossie.ogh.oauth.TokenManager
+import org.aossie.ogh.oauth.TwitchAccountSession
 import org.aossie.ogh.oauth.TwitchDeviceAuthClient
 import org.aossie.ogh.oauth.YouTubeApiClient
 import org.aossie.ogh.oauth.GoogleTokenRevoker
@@ -124,6 +125,7 @@ class MainActivity : ComponentActivity() {
         private set
     private lateinit var oauthManager: OAuthManager
     private val twitchAuthClient = TwitchDeviceAuthClient()
+    private lateinit var twitchSession: TwitchAccountSession
     private val youTubeApiClient = YouTubeApiClient()
     private val googleTokenRevoker = GoogleTokenRevoker()
     private var pendingOAuthProvider by mutableStateOf<StreamingProvider?>(null)
@@ -354,6 +356,12 @@ class MainActivity : ComponentActivity() {
         // Initialize OAuth
         tokenManager = TokenManager(applicationContext)
         oauthManager = OAuthManager(applicationContext, tokenManager)
+        twitchSession = TwitchAccountSession(
+            client = twitchAuthClient,
+            loadAccount = { tokenManager.getAccount(StreamingProvider.TWITCH) },
+            saveAccount = tokenManager::saveAccount,
+            removeAccount = { oauthManager.disconnect(StreamingProvider.TWITCH) },
+        )
         tokenManager.accounts.value.keys.forEach(viewModel::addProviderDestination)
         currentScreen = if (viewModel.destinationRepository.destinations.value.isEmpty()) {
             Screen.SETTINGS
@@ -829,9 +837,7 @@ class MainActivity : ComponentActivity() {
                 val account = withContext(Dispatchers.IO) {
                     twitchAuthClient.awaitAccount(clientId, authorization)
                 }
-                if (!tokenManager.saveAccount(account)) {
-                    error("Secure token storage is unavailable")
-                }
+                twitchSession.connect(account)
                 viewModel.addProviderDestination(StreamingProvider.TWITCH)
                 Toast.makeText(this@MainActivity, "Connected to Twitch", Toast.LENGTH_SHORT).show()
             }.onFailure { error ->
@@ -860,14 +866,11 @@ class MainActivity : ComponentActivity() {
                     ).show()
                     return@launch
                 }
+                oauthManager.disconnect(provider)
             } else if (provider == StreamingProvider.TWITCH) {
                 val clientId = OAuthConfig.getClientId(provider, this@MainActivity)
                     ?: error("Configure the Twitch client ID")
-                val revoked = runCatching {
-                    withContext(Dispatchers.IO) {
-                        twitchAuthClient.revoke(clientId, account.accessToken)
-                    }
-                }
+                val revoked = runCatching { twitchSession.disconnect(clientId) }
                 if (revoked.isFailure) {
                     Toast.makeText(
                         this@MainActivity,
@@ -876,8 +879,9 @@ class MainActivity : ComponentActivity() {
                     ).show()
                     return@launch
                 }
+                // An earlier tap already disconnected this account.
+                if (revoked.getOrNull() == false) return@launch
             }
-            oauthManager.disconnect(provider)
             viewModel.removeProviderDestination(provider)
             Toast.makeText(
                 this@MainActivity,
@@ -910,16 +914,9 @@ class MainActivity : ComponentActivity() {
                 .mapTo(mutableSetOf()) { it.type }
             buildMap {
                 if (DestinationType.TWITCH_OAUTH in enabledTypes) {
-                    var account = tokenManager.getAccount(StreamingProvider.TWITCH)
-                        ?: error("Reconnect Twitch before going live")
                     val clientId = OAuthConfig.getClientId(StreamingProvider.TWITCH, this@MainActivity)
                         ?: error("Configure the Twitch client ID")
-                    if (account.expiresAtMs <= System.currentTimeMillis() + TOKEN_EXPIRY_SKEW_MS) {
-                        account = twitchAuthClient.refreshAccount(clientId, account)
-                        if (!tokenManager.saveAccount(account)) {
-                            error("Secure token storage is unavailable")
-                        }
-                    }
+                    val account = twitchSession.validAccount(clientId, TOKEN_EXPIRY_SKEW_MS)
                     put(
                         DestinationType.TWITCH_OAUTH,
                         twitchAuthClient.getStreamEndpoint(clientId, account),
