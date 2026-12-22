@@ -535,7 +535,10 @@ the user's token and no secret.
 Disconnect revokes the access token. If Twitch answers that it is already
 invalid, Ogh renews it, saves the rotated pair and revokes the new token; if the
 refresh token is invalid too, only the local record is removed. Other failures
-keep the account.
+keep the account. If the rotated pair cannot be saved, the new token is still
+revoked and the disconnect reports a failure. Refresh tokens are single use, so
+connecting, renewing and disconnecting run one at a time and each reads the
+stored account only when its turn starts.
 
 ## 8. Data model and persistence
 

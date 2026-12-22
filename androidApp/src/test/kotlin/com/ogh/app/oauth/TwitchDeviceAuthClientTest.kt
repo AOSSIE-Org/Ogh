@@ -146,6 +146,29 @@ class TwitchDeviceAuthClientTest {
     }
 
     @Test
+    fun revokeAccount_acceptsTheDocumented401ForADeadRefreshToken() {
+        server.enqueue(invalidAccessToken())
+        server.enqueue(
+            MockResponse().setResponseCode(401)
+                .setBody("""{"status":401,"message":"Invalid refresh token"}"""),
+        )
+
+        client.revokeAccount("public-client", twitchAccount()) { error("Nothing to save") }
+
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun revokeAccount_keepsTheAccountOnA401ThatDoesNotNameTheRefreshToken() {
+        server.enqueue(invalidAccessToken())
+        server.enqueue(MockResponse().setResponseCode(401))
+
+        assertFailsWith<TwitchAuthException> {
+            client.revokeAccount("public-client", twitchAccount()) { error("Nothing to save") }
+        }
+    }
+
+    @Test
     fun revokeAccount_keepsTheAccountWhenTwitchIsUnavailable() {
         server.enqueue(MockResponse().setResponseCode(503))
 

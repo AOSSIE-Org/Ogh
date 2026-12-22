@@ -69,8 +69,9 @@ class TwitchDeviceAuthClient(
      *
      * Access tokens expire after a few hours, so a rejected one is renewed first and
      * the new token revoked. [saveRefreshed] receives the rotated pair before that
-     * second call, so it is not lost if the call fails. Returns normally when Twitch
-     * no longer accepts the refresh token either, because nothing is left to revoke.
+     * second call, so it is not lost if the call fails. If saving fails, the new token
+     * is still revoked and the save failure is thrown. Returns normally when Twitch no
+     * longer accepts the refresh token either, because nothing is left to revoke.
      */
     fun revokeAccount(
         clientId: String,
@@ -84,7 +85,14 @@ class TwitchDeviceAuthClient(
         val result = requestRefresh(clientId, refreshToken)
         if (result.isRejected("Invalid refresh token")) return
         val refreshed = refreshedAccount(account, result)
-        saveRefreshed(refreshed)
+        try {
+            saveRefreshed(refreshed)
+        } catch (saveFailure: Exception) {
+            // No copy of the new token is kept, so this is the only chance to revoke it.
+            runCatching { revoke(clientId, refreshed.accessToken) }
+                .onFailure(saveFailure::addSuppressed)
+            throw saveFailure
+        }
         if (!revoke(clientId, refreshed.accessToken)) {
             throw TwitchAuthException("Could not revoke Twitch access")
         }
@@ -220,8 +228,10 @@ class TwitchDeviceAuthClient(
             )
         }
 
+    // Twitch documents both 400 and 401 for a dead token. The message is required as well,
+    // because either status alone can also mean a different problem with the request.
     private fun TwitchResponse.isRejected(reason: String): Boolean =
-        code == 400 && json.optString("message").contains(reason, ignoreCase = true)
+        (code == 400 || code == 401) && json.optString("message").contains(reason, ignoreCase = true)
 
     private fun apiException(response: TwitchResponse): TwitchAuthException {
         val message = response.json.optString("message").ifBlank { "HTTP ${response.code}" }
