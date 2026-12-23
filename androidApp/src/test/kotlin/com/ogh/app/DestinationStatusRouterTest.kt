@@ -1,10 +1,10 @@
-package org.aossie.ogh
+package com.ogh.app
 
 import com.ogh.shared.domain.DestinationConnectionStatus
 import com.ogh.shared.domain.DestinationConnectionStatus.CONNECTING
 import com.ogh.shared.domain.DestinationConnectionStatus.FAILED
 import com.ogh.shared.domain.DestinationConnectionStatus.LIVE
-import org.aossie.ogh.viewmodel.StreamViewModel
+import com.ogh.app.viewmodel.StreamViewModel
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch

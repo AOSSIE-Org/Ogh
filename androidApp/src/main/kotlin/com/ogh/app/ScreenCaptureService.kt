@@ -1,4 +1,4 @@
-package org.aossie.ogh
+package com.ogh.app
 
 import android.app.NotificationChannel
 import android.app.NotificationManager

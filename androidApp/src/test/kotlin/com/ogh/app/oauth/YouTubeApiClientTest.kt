@@ -1,4 +1,4 @@
-package org.aossie.ogh.oauth
+package com.ogh.app.oauth
 
 import com.ogh.shared.domain.StreamMetadata
 import okhttp3.mockwebserver.MockResponse

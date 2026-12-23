@@ -1,4 +1,4 @@
-package org.aossie.ogh.data
+package com.ogh.app.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.Preferences

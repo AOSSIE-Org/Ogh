@@ -1,4 +1,4 @@
-appId: org.aossie.ogh
+appId: com.ogh.app
 name: YouTube authorization page loads
 tags: [oauth, network]
 ---
