@@ -26,11 +26,11 @@ check(releaseSigningValues.all { it.isNullOrBlank() } || hasReleaseSigning) {
 }
 
 android {
-    namespace = "org.aossie.ogh"
+    namespace = "com.ogh.app"
     compileSdk = (findProperty("android.compileSdk") as String).toInt()
 
     defaultConfig {
-        applicationId = "org.aossie.ogh"
+        applicationId = "com.ogh.app"
         minSdk = (findProperty("android.minSdk") as String).toInt()
         targetSdk = (findProperty("android.targetSdk") as String).toInt()
         versionCode = appVersionCode

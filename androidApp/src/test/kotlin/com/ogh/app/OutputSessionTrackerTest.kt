@@ -1,4 +1,4 @@
-package org.aossie.ogh
+package com.ogh.app
 
 import com.pedro.common.ConnectChecker
 import org.junit.Test

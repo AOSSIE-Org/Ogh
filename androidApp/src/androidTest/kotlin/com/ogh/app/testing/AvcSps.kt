@@ -1,4 +1,4 @@
-package org.aossie.ogh.testing
+package com.ogh.app.testing
 
 import java.io.ByteArrayOutputStream
 

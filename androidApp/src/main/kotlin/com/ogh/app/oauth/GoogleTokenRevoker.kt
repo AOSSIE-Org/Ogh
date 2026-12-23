@@ -1,4 +1,4 @@
-package org.aossie.ogh.oauth
+package com.ogh.app.oauth
 
 import okhttp3.FormBody
 import okhttp3.OkHttpClient

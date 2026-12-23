@@ -1,4 +1,4 @@
-package org.aossie.ogh.oauth
+package com.ogh.app.oauth
 
 import android.content.Context
 import android.util.Log

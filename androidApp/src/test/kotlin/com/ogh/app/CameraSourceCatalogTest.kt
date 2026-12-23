@@ -1,4 +1,4 @@
-package org.aossie.ogh
+package com.ogh.app
 
 import android.content.pm.ActivityInfo
 import android.hardware.camera2.CameraCharacteristics

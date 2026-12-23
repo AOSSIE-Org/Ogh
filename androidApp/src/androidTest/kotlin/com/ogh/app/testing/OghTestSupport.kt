@@ -1,4 +1,4 @@
-package org.aossie.ogh.testing
+package com.ogh.app.testing
 
 import android.Manifest
 import android.content.Context
@@ -19,11 +19,11 @@ import com.ogh.shared.domain.VideoSettings
 import com.ogh.shared.domain.VideoSource
 import java.util.regex.Pattern
 import kotlinx.coroutines.runBlocking
-import org.aossie.ogh.MainActivity
-import org.aossie.ogh.ScreenCaptureService
-import org.aossie.ogh.data.SecureDestinationStorage
-import org.aossie.ogh.data.SettingsRepository
-import org.aossie.ogh.oauth.TokenManager
+import com.ogh.app.MainActivity
+import com.ogh.app.ScreenCaptureService
+import com.ogh.app.data.SecureDestinationStorage
+import com.ogh.app.data.SettingsRepository
+import com.ogh.app.oauth.TokenManager
 import org.junit.rules.ExternalResource
 import org.junit.rules.RuleChain
 import org.junit.rules.TestRule

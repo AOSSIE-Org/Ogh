@@ -1,4 +1,4 @@
-package org.aossie.ogh.data
+package com.ogh.app.data
 
 import com.ogh.shared.domain.AppSettings
 import com.ogh.shared.domain.AudioSettings

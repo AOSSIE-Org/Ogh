@@ -1,4 +1,4 @@
-package org.aossie.ogh
+package com.ogh.app
 
 import com.ogh.shared.domain.DestinationConnectionStatus
 import com.pedro.common.ConnectChecker

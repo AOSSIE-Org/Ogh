@@ -1,4 +1,4 @@
-package org.aossie.ogh.testing
+package com.ogh.app.testing
 
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
