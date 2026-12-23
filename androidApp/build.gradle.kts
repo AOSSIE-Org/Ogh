@@ -125,7 +125,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("com.squareup.okhttp3:mockwebserver:5.4.0")
-    testImplementation("org.json:json:20260522")
+    testImplementation("org.json:json:20260719")
 
     // Instrumented end-to-end tests. Uses UiAutomator (for both app controls
     // and OS dialogs) and GrantPermissionRule instead of Espresso or Compose
