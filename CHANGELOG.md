@@ -7,6 +7,16 @@ Notable user-visible changes are recorded here. The format follows
 
 ### Added
 
+- Scenes: create, rename, duplicate, reorder, and delete named setups under
+  **Settings → Scenes**, each with its own video source. Switch scenes from
+  Preview before or during a broadcast without reconnecting destinations.
+- Image and text layers in a scene, drawn into the stream above the video with
+  position presets, show/hide, and ordering. Preview warns when a layer's image
+  can no longer be read.
+- A visual layer editor: drag, resize from a corner, rotate (with 45° snapping),
+  or pinch layers on a canvas that previews the output, crop image layers,
+  and lock layers against changes. Arrow keys, +/-, R, and Delete work with a
+  keyboard, and every change is available to screen readers.
 - Full-frame screen, back-camera, and front-camera source selection.
 - A live pause slate that keeps audio and RTMP connections active; users can
   show the Ogh logo or choose a local image.
