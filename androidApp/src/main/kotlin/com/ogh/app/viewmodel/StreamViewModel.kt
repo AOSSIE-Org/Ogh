@@ -300,8 +300,7 @@ class StreamViewModel(
             return
         }
         val service = ScreenCaptureService.instance ?: run {
-            _streamState.value = StreamState.ERROR
-            _statusMessage.value = "Service not available"
+            preparationFailed("Service not available")
             log(Subsystems.SERVICE, LogLevel.ERROR, "ScreenCaptureService instance is null")
             return
         }
@@ -315,8 +314,7 @@ class StreamViewModel(
         val targets = enabledStreamTargets()
         val endpoints = targets.map(PlannedEndpoint::endpoint)
         if (endpoints.isEmpty()) {
-            _streamState.value = StreamState.ERROR
-            _statusMessage.value = "No stream endpoints are available"
+            preparationFailed("No stream endpoints are available")
             service.abortPreparation()
             return
         }
@@ -330,8 +328,7 @@ class StreamViewModel(
             _audioSettings.value,
         )
         if (!prepared) {
-            _streamState.value = StreamState.ERROR
-            _statusMessage.value = "Failed to prepare capture source"
+            preparationFailed("Failed to prepare capture source")
             log(Subsystems.ENCODER, LogLevel.ERROR, "Failed to prepare stream encoders")
             service.abortPreparation()
             return
