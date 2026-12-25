@@ -8,11 +8,13 @@ package com.ogh.shared.domain
  * @property videoSettings Video encoding configuration.
  * @property audioSettings Audio configuration.
  * @property streamMetadata Metadata applied to supported OAuth providers.
+ * @property disabledProviders Connected providers the user has switched off.
  */
 data class AppSettings(
     val videoSettings: VideoSettings = VideoSettings(),
     val audioSettings: AudioSettings = AudioSettings(),
     val streamMetadata: StreamMetadata = StreamMetadata(),
+    val disabledProviders: Set<DestinationType> = emptySet(),
 )
 
 /**

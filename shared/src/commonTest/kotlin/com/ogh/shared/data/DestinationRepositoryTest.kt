@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class DestinationRepositoryTest {
 
@@ -48,6 +49,45 @@ class DestinationRepositoryTest {
 
         assertFalse(repository.getById(destination.id)!!.enabled)
         assertEquals(repository.destinations.value, persisted)
+    }
+
+    @Test
+    fun disabledProvider_staysDisabledWhenRebuiltFromItsAccount() {
+        val repository = DestinationRepository()
+        repository.addProviderDestination(StreamingProvider.YOUTUBE)
+        repository.toggleEnabled("provider-youtube")
+
+        // What MainActivity does when the activity is created again.
+        repository.restoreManualDestinations(emptyList())
+        repository.addProviderDestination(StreamingProvider.YOUTUBE)
+
+        assertFalse(repository.getById("provider-youtube")!!.enabled)
+    }
+
+    @Test
+    fun savedChoice_appliesBeforeOrAfterTheProviderDestinationExists() {
+        val repository = DestinationRepository()
+        repository.addProviderDestination(StreamingProvider.YOUTUBE)
+
+        repository.restoreDisabledProviderTypes(
+            setOf(DestinationType.YOUTUBE_OAUTH, DestinationType.TWITCH_OAUTH),
+        )
+        repository.addProviderDestination(StreamingProvider.TWITCH)
+
+        assertEquals(emptyList(), repository.getEnabledDestinations())
+    }
+
+    @Test
+    fun reconnectedProvider_startsEnabledAgain() {
+        val repository = DestinationRepository()
+        repository.addProviderDestination(StreamingProvider.TWITCH)
+        repository.toggleEnabled("provider-twitch")
+
+        repository.removeProviderDestination(StreamingProvider.TWITCH)
+        repository.addProviderDestination(StreamingProvider.TWITCH)
+
+        assertTrue(repository.getById("provider-twitch")!!.enabled)
+        assertEquals(emptySet(), repository.disabledProviderTypes)
     }
 
     private fun destination(
