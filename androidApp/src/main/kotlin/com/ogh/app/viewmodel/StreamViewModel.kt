@@ -541,7 +541,9 @@ class StreamViewModel(
     }
 
     override fun onAuthSuccess() {
-        _statusMessage.value = "Authenticated"
+        if (_streamState.value == StreamState.PREPARING) {
+            _statusMessage.value = "Authenticated"
+        }
         log(Subsystems.RTMP, LogLevel.INFO, "Authentication successful")
     }
 
