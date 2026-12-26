@@ -41,8 +41,9 @@ object RtmpValidator {
      * @return `true` if the key is valid.
      */
     fun isValidStreamKey(key: String): Boolean {
-        if (key.isBlank()) return false
-        return !key.any { it.isWhitespace() || it.isISOControl() }
+        val trimmed = key.trim()
+        if (trimmed.isEmpty()) return false
+        return !trimmed.any { it.isWhitespace() || it.isISOControl() }
     }
 
     /**
